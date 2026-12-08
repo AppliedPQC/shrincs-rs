@@ -49,7 +49,7 @@ fn main() {
                 let sig = sign(&msg, &ctx, &sk, ctr, opt_rand.as_deref());
                 out.push(json!({
                     "pubkey": hx(&pk),
-                    "sig": sig.as_ref().map(|s| hx(s)),
+                    "sig": sig.ok().map(|s| hx(&s)),
                 }));
             }
             "verify" => {

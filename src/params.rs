@@ -9,11 +9,16 @@ pub const N: usize = 16;
 
 // --- stateful path: WOTS+C ------------------------------------------------
 pub const WOTS_C_CHAIN_BITS: usize = 4;
-pub const WOTS_C_CHAIN_COUNT: usize = 32;
+pub const WOTS_C_CHAIN_COUNT: usize = 128_usize.div_ceil(WOTS_C_CHAIN_BITS); // 32
 pub const WOTS_C_CHAINS_SIZE: usize = WOTS_C_CHAIN_COUNT * N; // 512
-/// `ceil(count * (2^bits - 1) / 2)`: the most likely index sum, and the target.
-pub const WOTS_C_CONSTANT_SUM: usize =
-    (WOTS_C_CHAIN_COUNT * ((1 << WOTS_C_CHAIN_BITS) - 1)).div_ceil(2); // 240
+/// The most likely index sum, and the target. The last chain may cover fewer
+/// than `WOTS_C_CHAIN_BITS` bits of the 128-bit digest when the width does not
+/// divide 128, so it is counted separately; at the draft's width of 4 this is
+/// `32 * 15 / 2`.
+pub const WOTS_C_CONSTANT_SUM: usize = ((WOTS_C_CHAIN_COUNT - 1) * ((1 << WOTS_C_CHAIN_BITS) - 1)
+    + (1 << WOTS_C_CHAIN_BITS)
+    - (1 << (WOTS_C_CHAIN_BITS * WOTS_C_CHAIN_COUNT - 128)))
+    .div_ceil(2); // 240
 
 // --- stateful path: FXMSS -------------------------------------------------
 /// The imaginary height of the FXMSS root. A leaf at depth `d` has height
@@ -21,12 +26,22 @@ pub const WOTS_C_CONSTANT_SUM: usize =
 pub const FXMSS_HEIGHT: u8 = 255;
 pub const FXMSS_SHAPE_UNBALANCED: u8 = 0;
 pub const FXMSS_SHAPE_BALANCED: u8 = 1;
+/// The width of a leaf index. Leaves deeper than this exist only in an
+/// unbalanced tree, where every index is 0 or 1, so the encoding never needs
+/// more than eight bytes.
+pub const FXMSS_INDEX_BITS: u32 = 64;
+/// The deepest balanced tree. Its leaf indexes and the counter that selects
+/// them still fit `FXMSS_INDEX_BITS`; only the leaf count, `2^64`, does not.
+pub const BXMSS_MAX_DEPTH: u8 = 64;
+const _: () = assert!(BXMSS_MAX_DEPTH as u32 <= FXMSS_INDEX_BITS);
 
 // --- stateless path: WOTS-TW ---------------------------------------------
 pub const WOTS_TW_CHAIN_BITS: usize = 4;
 pub const WOTS_TW_CHAIN_COUNT1: usize = 128_usize.div_ceil(WOTS_TW_CHAIN_BITS); // 32
 pub const WOTS_TW_CHECKSUM_MAX: usize = WOTS_TW_CHAIN_COUNT1 * ((1 << WOTS_TW_CHAIN_BITS) - 1); // 480
-pub const WOTS_TW_CHAIN_COUNT2: usize = 3;
+/// Enough chains to write the largest checksum in base `2^WOTS_TW_CHAIN_BITS`.
+pub const WOTS_TW_CHAIN_COUNT2: usize =
+    ((usize::BITS - WOTS_TW_CHECKSUM_MAX.leading_zeros()) as usize).div_ceil(WOTS_TW_CHAIN_BITS); // 3
 pub const WOTS_TW_CHAIN_COUNT: usize = WOTS_TW_CHAIN_COUNT1 + WOTS_TW_CHAIN_COUNT2; // 35
 pub const WOTS_TW_CHAINS_SIZE: usize = WOTS_TW_CHAIN_COUNT * N; // 560
 
@@ -50,9 +65,12 @@ pub const SEED_SIZE: usize = 3 * N; // 48
 /// One leading discriminator byte on top of the SLH-DSA signature.
 pub const SL_SIGNATURE_SIZE: usize = 1 + SPHX_SIGNATURE_SIZE; // 5777
 pub const FXMSS_SIGNATURE_SIZE_MIN: usize = 2 + WOTS_C_CHAINS_SIZE + N; // 530
-pub const FXMSS_SIGNATURE_SIZE_MAX: usize = 2 + WOTS_C_CHAINS_SIZE + 255 * N; // 4594
+pub const FXMSS_SIGNATURE_SIZE_MAX: usize = 2 + WOTS_C_CHAINS_SIZE + FXMSS_HEIGHT as usize * N; // 4594
 pub const SF_SIGNATURE_SIZE_MIN: usize = 1 + N + 1 + FXMSS_SIGNATURE_SIZE_MIN; // 548
-pub const SF_SIGNATURE_SIZE_MAX: usize = 1 + N + 8 + FXMSS_SIGNATURE_SIZE_MAX; // 4619
+pub const SF_SIGNATURE_SIZE_MAX: usize =
+    1 + N + (FXMSS_INDEX_BITS as usize).div_ceil(8) + FXMSS_SIGNATURE_SIZE_MAX; // 4619
+                                                                                // A stateful signature is never larger than the fallback it exists to undercut.
+const _: () = assert!(SF_SIGNATURE_SIZE_MAX < SL_SIGNATURE_SIZE);
 
 /// The parameters of an SLH-DSA instantiation.
 ///

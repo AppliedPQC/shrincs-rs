@@ -81,6 +81,11 @@ pub trait HashSuite {
     /// single further compression. Grinding runs this up to 2^16 times per
     /// signature, which is why it is the one function that does not take the
     /// full address.
+    ///
+    /// The eight zero bytes before the counter place it, with only zeros
+    /// beside it, in word 12 of that compression's message schedule: the last
+    /// word before SHA-256's own padding. Everything ahead of it is the same
+    /// for every counter tried (SHRINCS/shrincs-bip#62).
     fn h_grind(pk_seed: &[u8], adrs: &Adrs, digest: &[u8], counter: u16) -> Hash {
         const ZEROS: [u8; 64] = [0u8; 64];
         truncate(Self::digest(&[
@@ -88,7 +93,7 @@ pub trait HashSuite {
             &ZEROS[..Self::SEED_PAD],
             &adrs.as_bytes()[..10],
             digest,
-            &[0u8; 4],
+            &[0u8; 8],
             &counter.to_be_bytes(),
         ]))
     }
@@ -240,18 +245,23 @@ impl HashSuite for Blake3 {
 
 /// Reads `out_len` big-endian fields of `b` bits each from `x`.
 /// Independent of the hash suite.
+///
+/// Bits past the end of `x` read as zero. That is where the draft departs
+/// from FIPS 205 Algorithm 4, which requires `x` to be long enough; the two
+/// agree whenever it is, which at the draft's parameters is every call.
 pub fn base_2b(x: &[u8], b: usize, out_len: usize) -> Vec<u32> {
-    debug_assert!(x.len() >= (out_len * b).div_ceil(8));
+    assert!(b > 0 && b <= 32 && out_len > 0);
     let mut out = Vec::with_capacity(out_len);
     let (mut j, mut acc, mut bits) = (0usize, 0u64, 0usize);
     for _ in 0..out_len {
         while bits < b {
-            acc = (acc << 8) | x[j] as u64;
+            acc = (acc << 8) | x.get(j).copied().unwrap_or(0) as u64;
             j += 1;
             bits += 8;
         }
         bits -= b;
-        out.push(((acc >> bits) & ((1u64 << b) - 1)) as u32);
+        out.push((acc >> bits) as u32);
+        acc &= (1u64 << bits) - 1;
     }
     out
 }

@@ -1,7 +1,8 @@
 //! SHRINCS: a semi-stateful hash-based signature scheme.
 //!
 //! A reference implementation of the draft BIP posted to bitcoin-dev on
-//! 27 August 2026, <https://github.com/SHRINCS/shrincs-bip>.
+//! 27 August 2026, <https://github.com/SHRINCS/shrincs-bip>, tracking that
+//! repository's reference Python as of commit `f6ec72b` (7 December 2026).
 //!
 //! **Not for production.** The draft says so of itself, and so does this: the
 //! scheme has no security proof yet, and this code has had no audit. It is
@@ -48,12 +49,40 @@ use adrs::Adrs;
 use hash::HashSuite;
 use params::*;
 
-/// The deepest balanced tree accepted. At this depth every quantity on the
-/// stateful path, leaf index, counter and budget alike, fits a `u64`. At depth
-/// 64 the budget `2^64` would not, so a `u64` counter could reach only
-/// `2^64 - 1` of the leaves; the draft leaves that invariant emergent
-/// (SHRINCS/shrincs-bip#58) and this crate makes it a rule.
-pub const BXMSS_MAX_DEPTH: u8 = 63;
+pub use params::BXMSS_MAX_DEPTH;
+
+/// Why a key could not be generated or a message could not be signed.
+///
+/// The first two are the draft's own error values. The last two are this
+/// crate's: the draft states them as preconditions on its inputs, and a
+/// caller here gets an error rather than undefined behaviour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// The draft's `InvalidFxmssStructure`: a shape byte it does not define,
+    /// or a balanced tree deeper than [`BXMSS_MAX_DEPTH`].
+    InvalidFxmssStructure,
+    /// The draft's `WotsCGrindExhausted`: no 16-bit counter gave the constant
+    /// sum. At the draft's parameters the chance is below 2^-1450.
+    WotsCGrindExhausted,
+    /// A context of 256 bytes or more. The draft types `ctx` as at most 255.
+    ContextTooLong,
+    /// The stateful tree has more leaves than the work ceiling allows; see
+    /// [`DEFAULT_MAX_LEAVES`].
+    TooManyLeaves,
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Error::InvalidFxmssStructure => "invalid FXMSS structure",
+            Error::WotsCGrindExhausted => "no WOTS+C grinding counter gave the constant sum",
+            Error::ContextTooLong => "context longer than 255 bytes",
+            Error::TooManyLeaves => "stateful tree exceeds the work ceiling",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// The default ceiling on stateful-tree work, counted in WOTS+C leaves.
 ///
@@ -70,7 +99,9 @@ pub const DEFAULT_MAX_LEAVES: u64 = 1 << 16;
 ///
 /// Only well-formed shapes have a value of this type: there is none for a
 /// balanced tree deeper than [`BXMSS_MAX_DEPTH`], nor for a shape byte the
-/// draft does not define.
+/// draft does not define. Those are exactly the structures for which the
+/// draft's `shrincs_keygen` and `shrincs_sign` return
+/// [`Error::InvalidFxmssStructure`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Structure(pub(crate) [u8; 2]);
 
@@ -82,17 +113,21 @@ impl Structure {
         Structure([FXMSS_SHAPE_UNBALANCED, depth])
     }
     /// A balanced tree. Budget `2^depth`, every signature the same size.
-    /// `None` above [`BXMSS_MAX_DEPTH`].
-    pub fn balanced(depth: u8) -> Option<Self> {
-        (depth <= BXMSS_MAX_DEPTH).then_some(Structure([FXMSS_SHAPE_BALANCED, depth]))
+    /// An error above [`BXMSS_MAX_DEPTH`].
+    pub fn balanced(depth: u8) -> Result<Self, Error> {
+        if depth <= BXMSS_MAX_DEPTH {
+            Ok(Structure([FXMSS_SHAPE_BALANCED, depth]))
+        } else {
+            Err(Error::InvalidFxmssStructure)
+        }
     }
-    /// Reads the two structure bytes a secret key carries. `None` for a shape
-    /// byte the draft does not define, or a balanced tree too deep to accept.
-    pub fn from_bytes(bytes: [u8; 2]) -> Option<Self> {
+    /// Reads the two structure bytes a secret key carries. An error for a
+    /// shape byte the draft does not define, or a balanced tree too deep.
+    pub fn from_bytes(bytes: [u8; 2]) -> Result<Self, Error> {
         match bytes[0] {
-            FXMSS_SHAPE_UNBALANCED => Some(Self::unbalanced(bytes[1])),
+            FXMSS_SHAPE_UNBALANCED => Ok(Self::unbalanced(bytes[1])),
             FXMSS_SHAPE_BALANCED => Self::balanced(bytes[1]),
-            _ => None,
+            _ => Err(Error::InvalidFxmssStructure),
         }
     }
     pub fn to_bytes(self) -> [u8; 2] {
@@ -104,17 +139,22 @@ impl Structure {
     /// How many WOTS+C leaves the tree has. Key generation computes all of
     /// them, and so, near enough, does each stateful signature; this is the
     /// work either one costs.
-    pub fn leaves(&self) -> u64 {
+    ///
+    /// A `u128`, because the deepest balanced tree has `2^64` leaves. Its
+    /// indexes and the counter that selects them fit a `u64`; its count does
+    /// not.
+    pub fn leaves(&self) -> u128 {
         match self.0[0] {
-            FXMSS_SHAPE_UNBALANCED => self.0[1] as u64 + 1,
+            FXMSS_SHAPE_UNBALANCED => self.0[1] as u128 + 1,
             // Balanced, and no deeper than BXMSS_MAX_DEPTH by construction.
-            _ => 1u64 << self.0[1],
+            _ => 1u128 << self.0[1],
         }
     }
     /// How many stateful signatures this shape allows before the fallback
     /// takes over. Every leaf counts except in a depth-zero tree, whose one
     /// leaf would sit at height 255, the byte that marks a fallback signature.
-    pub fn budget(&self) -> u64 {
+    /// At depth 64 every `u64` counter selects a leaf.
+    pub fn budget(&self) -> u128 {
         if self.0[1] == 0 {
             0
         } else {
@@ -143,9 +183,14 @@ impl<S: HashSuite> Shrincs<S> {
     /// Produces `pk_seed || sl_root || sf_root`. Truncating the public key's
     /// last 16 bytes leaves a valid SLH-DSA public key for the fallback.
     ///
-    /// `None` when the stateful tree has more than [`DEFAULT_MAX_LEAVES`]
-    /// leaves; see [`Self::keygen_with_limit`].
-    pub fn keygen(seed: &[u8; SEED_SIZE], structure: Structure) -> Option<(SecretKey, PublicKey)> {
+    /// [`Error::TooManyLeaves`] when the stateful tree has more than
+    /// [`DEFAULT_MAX_LEAVES`] leaves; see [`Self::keygen_with_limit`]. The
+    /// draft's other keygen error, [`Error::InvalidFxmssStructure`], cannot
+    /// arise here: a [`Structure`] is well-formed by construction.
+    pub fn keygen(
+        seed: &[u8; SEED_SIZE],
+        structure: Structure,
+    ) -> Result<(SecretKey, PublicKey), Error> {
         Self::keygen_with_limit(seed, structure, DEFAULT_MAX_LEAVES)
     }
 
@@ -156,9 +201,9 @@ impl<S: HashSuite> Shrincs<S> {
         seed: &[u8; SEED_SIZE],
         structure: Structure,
         max_leaves: u64,
-    ) -> Option<(SecretKey, PublicKey)> {
-        if structure.leaves() > max_leaves {
-            return None;
+    ) -> Result<(SecretKey, PublicKey), Error> {
+        if structure.leaves() > max_leaves as u128 {
+            return Err(Error::TooManyLeaves);
         }
         let (sk_seed, sk_prf, pk_seed) = (&seed[0..16], &seed[16..32], &seed[32..48]);
         let mut adrs = Adrs::new();
@@ -181,33 +226,46 @@ impl<S: HashSuite> Shrincs<S> {
         sk[64..66].copy_from_slice(&structure.0);
         sk[66..82].copy_from_slice(&sf_root);
 
+        let pk = Self::pubkey_from_seckey(&sk);
+        Ok((sk, pk))
+    }
+
+    /// Reads the public key back out of a secret key, which stores all three
+    /// of its parts: `pk_seed`, `sl_root` and `sf_root`. No hashing.
+    pub fn pubkey_from_seckey(sk: &SecretKey) -> PublicKey {
         let mut pk = [0u8; PUBKEY_SIZE];
-        pk[0..16].copy_from_slice(pk_seed);
-        pk[16..32].copy_from_slice(&sl_root);
-        pk[32..48].copy_from_slice(&sf_root);
-        Some((sk, pk))
+        pk[0..32].copy_from_slice(&sk[32..64]);
+        pk[32..48].copy_from_slice(&sk[66..82]);
+        pk
     }
 
     /// Signs with the stateful path when `state_ctr` names an unused leaf, and
     /// with the stateless fallback otherwise. Exhausting the budget is not an
     /// error: it takes the same branch as having no counter at all.
     ///
-    /// `None` for a context of 256 bytes or more, for a secret key whose
-    /// structure bytes name no valid shape, and for a stateful signature over
-    /// a tree with more than [`DEFAULT_MAX_LEAVES`] leaves; see
-    /// [`Self::sign_with_limit`].
+    /// Errors, checked in this order:
+    ///
+    /// * [`Error::ContextTooLong`] for a context of 256 bytes or more;
+    /// * [`Error::InvalidFxmssStructure`] for a secret key whose structure
+    ///   bytes name no valid shape, on either path, as the draft does;
+    /// * [`Error::TooManyLeaves`] for a stateful signature over a tree with
+    ///   more than [`DEFAULT_MAX_LEAVES`] leaves; see [`Self::sign_with_limit`];
+    /// * [`Error::WotsCGrindExhausted`], which the draft's parameters make
+    ///   unreachable in practice.
     ///
     /// **The caller owns the counter.** Signing twice under one value hands an
     /// observer of both signatures the ability to forge. Persist it before
     /// releasing the signature, never restore it from a backup, and never sign
-    /// concurrently with it.
+    /// concurrently with it. A counter that would have to advance past
+    /// `u64::MAX` is exhausted: record that durably and pass `None` from then
+    /// on, rather than letting it wrap to a leaf already used.
     pub fn sign(
         message: &[u8],
         ctx: &[u8],
         sk: &SecretKey,
         state_ctr: Option<u64>,
         opt_rand: Option<&[u8]>,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, Error> {
         Self::sign_with_limit(message, ctx, sk, state_ctr, opt_rand, DEFAULT_MAX_LEAVES)
     }
 
@@ -222,9 +280,9 @@ impl<S: HashSuite> Shrincs<S> {
         state_ctr: Option<u64>,
         opt_rand: Option<&[u8]>,
         max_leaves: u64,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, Error> {
         if ctx.len() >= 256 {
-            return None;
+            return Err(Error::ContextTooLong);
         }
         let (sk_seed, sk_prf, pk_seed) = (&sk[0..16], &sk[16..32], &sk[32..48]);
         let (sl_root, sf_root) = (&sk[48..64], &sk[66..82]);
@@ -247,10 +305,10 @@ impl<S: HashSuite> Shrincs<S> {
                 opt_rand,
                 &SHRINCS_SL,
             ));
-            return Some(out);
+            return Ok(out);
         };
-        if structure.leaves() > max_leaves {
-            return None;
+        if structure.leaves() > max_leaves as u128 {
+            return Err(Error::TooManyLeaves);
         }
 
         let prefix = [0u8, ctx.len() as u8];
@@ -275,7 +333,7 @@ impl<S: HashSuite> Shrincs<S> {
         out.extend_from_slice(&r);
         out.extend_from_slice(&leaf_index.to_be_bytes()[8 - index_len..]);
         out.extend_from_slice(&fxmss_sig);
-        Some(out)
+        Ok(out)
     }
 
     /// Accepts a signature from either path. The first byte is the
@@ -338,10 +396,18 @@ impl<S: HashSuite> Shrincs<S> {
 // The scheme as specified. These are the entry points to reach for; anything
 // generic over a suite is an experiment, not SHRINCS.
 
-/// Key generation for SHRINCS as specified. `None` above
+/// Key generation for SHRINCS as specified. [`Error::TooManyLeaves`] above
 /// [`DEFAULT_MAX_LEAVES`]; see [`Shrincs::keygen_with_limit`].
-pub fn keygen(seed: &[u8; SEED_SIZE], structure: Structure) -> Option<(SecretKey, PublicKey)> {
+pub fn keygen(
+    seed: &[u8; SEED_SIZE],
+    structure: Structure,
+) -> Result<(SecretKey, PublicKey), Error> {
     Shrincs256::keygen(seed, structure)
+}
+
+/// The public key a secret key carries. See [`Shrincs::pubkey_from_seckey`].
+pub fn pubkey_from_seckey(sk: &SecretKey) -> PublicKey {
+    Shrincs256::pubkey_from_seckey(sk)
 }
 
 /// Signing for SHRINCS as specified. See [`Shrincs::sign`] for the counter rules.
@@ -351,7 +417,7 @@ pub fn sign(
     sk: &SecretKey,
     state_ctr: Option<u64>,
     opt_rand: Option<&[u8]>,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, Error> {
     Shrincs256::sign(message, ctx, sk, state_ctr, opt_rand)
 }
 
@@ -371,8 +437,10 @@ pub fn verify_parameter_consistency() -> Result<(), String> {
             Err(format!("{name}: computed {got}, draft says {want}"))
         }
     };
+    check("WOTS_C_CHAIN_COUNT", WOTS_C_CHAIN_COUNT, 32)?;
     check("WOTS_C_CONSTANT_SUM", WOTS_C_CONSTANT_SUM, 240)?;
     check("WOTS_C_CHAINS_SIZE", WOTS_C_CHAINS_SIZE, 512)?;
+    check("WOTS_TW_CHAIN_COUNT2", WOTS_TW_CHAIN_COUNT2, 3)?;
     check("WOTS_TW_CHAIN_COUNT", WOTS_TW_CHAIN_COUNT, 35)?;
     check("WOTS_TW_CHAINS_SIZE", WOTS_TW_CHAINS_SIZE, 560)?;
     check("WOTS_TW_CHECKSUM_MAX", WOTS_TW_CHECKSUM_MAX, 480)?;
@@ -387,6 +455,8 @@ pub fn verify_parameter_consistency() -> Result<(), String> {
     check("SF_SIGNATURE_SIZE_MAX", SF_SIGNATURE_SIZE_MAX, 4619)?;
     check("FXMSS_SIGNATURE_SIZE_MIN", FXMSS_SIGNATURE_SIZE_MIN, 530)?;
     check("FXMSS_SIGNATURE_SIZE_MAX", FXMSS_SIGNATURE_SIZE_MAX, 4594)?;
+    check("FXMSS_INDEX_BITS", FXMSS_INDEX_BITS as usize, 64)?;
+    check("BXMSS_MAX_DEPTH", BXMSS_MAX_DEPTH as usize, 64)?;
     // The verifier's chain work is the same constant for every message; that
     // is the property the constant-sum encoding exists to buy.
     let total = WOTS_C_CHAIN_COUNT * ((1 << WOTS_C_CHAIN_BITS) - 1);
