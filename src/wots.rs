@@ -19,6 +19,7 @@
 use crate::adrs::*;
 use crate::hash::{base_2b, Hash, HashSuite};
 use crate::params::*;
+use crate::Error;
 
 fn chain<S: HashSuite>(
     node: Hash,
@@ -70,12 +71,12 @@ pub trait WotsVariant {
     ) -> Hash;
 
     /// Signer side: the chain indexes, and the prefix a verifier needs to
-    /// recover them. `None` only where a variant can fail to encode.
+    /// recover them. An error only where a variant can fail to encode.
     fn encode_sign<S: HashSuite>(
         pk_seed: &[u8],
         digest: &[u8],
         adrs: &mut Adrs,
-    ) -> Option<(Vec<u8>, Vec<u32>)>;
+    ) -> Result<(Vec<u8>, Vec<u32>), Error>;
 
     /// Verifier side: the same indexes, from the digest and that prefix.
     fn encode_verify<S: HashSuite>(
@@ -118,7 +119,7 @@ pub fn sign<S: HashSuite, V: WotsVariant>(
     sk_seed: &[u8],
     pk_seed: &[u8],
     adrs: &mut Adrs,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, Error> {
     let structure = adrs.structure();
     let (prefix, idx) = V::encode_sign::<S>(pk_seed, digest, adrs)?;
     debug_assert_eq!(prefix.len(), V::PREFIX);
@@ -128,7 +129,7 @@ pub fn sign<S: HashSuite, V: WotsVariant>(
         let sk = V::secret::<S>(sk_seed, pk_seed, adrs, i as u32, structure);
         sig.extend_from_slice(&chain::<S>(sk, 0, index, pk_seed, adrs, V::T_HASH));
     }
-    Some(sig)
+    Ok(sig)
 }
 
 /// Finishes each chain from where the signature stopped. Reaching the same
@@ -198,8 +199,8 @@ impl WotsVariant for WotsTw {
         _pk_seed: &[u8],
         digest: &[u8],
         _adrs: &mut Adrs,
-    ) -> Option<(Vec<u8>, Vec<u32>)> {
-        Some((Vec::new(), wots_tw_message_to_indexes(digest)))
+    ) -> Result<(Vec<u8>, Vec<u32>), Error> {
+        Ok((Vec::new(), wots_tw_message_to_indexes(digest)))
     }
 
     fn encode_verify<S: HashSuite>(
@@ -240,22 +241,24 @@ pub fn wots_tw_pubkey_from_sig<S: HashSuite>(
 pub struct WotsC;
 
 /// Searches the 16-bit counter for a digest whose 32 chain indexes sum to
-/// `WOTS_C_CONSTANT_SUM`. Succeeds after about 66 attempts on average; the
-/// draft's parameters put the chance of exhausting all 2^16 below 2^-1450.
+/// `WOTS_C_CONSTANT_SUM`, and returns the lowest that does. Succeeds after
+/// about 66 attempts on average; the draft's parameters put the chance of
+/// exhausting all 2^16, and so of [`Error::WotsCGrindExhausted`], below
+/// 2^-1450.
 pub fn wots_c_grind<S: HashSuite>(
     pk_seed: &[u8],
     digest: &[u8],
     adrs: &mut Adrs,
-) -> Option<(u16, Vec<u32>)> {
+) -> Result<(u16, Vec<u32>), Error> {
     adrs.set_type(SF_WOTS_C_GRIND);
     for i in 0..=u16::MAX {
         let hashed = S::h_grind(pk_seed, adrs, digest, i);
         let idx = base_2b(&hashed, WOTS_C_CHAIN_BITS, WOTS_C_CHAIN_COUNT);
         if idx.iter().map(|&x| x as usize).sum::<usize>() == WOTS_C_CONSTANT_SUM {
-            return Some((i, idx));
+            return Ok((i, idx));
         }
     }
-    None
+    Err(Error::WotsCGrindExhausted)
 }
 
 /// Recomputes the indexes a counter claims, and rejects any that miss the sum.
@@ -306,9 +309,9 @@ impl WotsVariant for WotsC {
         pk_seed: &[u8],
         digest: &[u8],
         adrs: &mut Adrs,
-    ) -> Option<(Vec<u8>, Vec<u32>)> {
+    ) -> Result<(Vec<u8>, Vec<u32>), Error> {
         let (counter, idx) = wots_c_grind::<S>(pk_seed, digest, adrs)?;
-        Some((counter.to_be_bytes().to_vec(), idx))
+        Ok((counter.to_be_bytes().to_vec(), idx))
     }
 
     fn encode_verify<S: HashSuite>(
@@ -339,7 +342,7 @@ pub fn wots_c_sign<S: HashSuite>(
     sk_seed: &[u8],
     pk_seed: &[u8],
     adrs: &mut Adrs,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, Error> {
     sign::<S, WotsC>(digest, sk_seed, pk_seed, adrs)
 }
 

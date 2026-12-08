@@ -42,12 +42,12 @@ fn main() {
 
     for (name, structure) in shapes {
         let mut key = None;
-        let t_keygen = once(|| key = keygen(&seed, structure));
+        let t_keygen = once(|| key = keygen(&seed, structure).ok());
         let (sk, pk) = key.unwrap();
 
         // The first leaf, which is the smallest signature a shape produces.
         let mut sig = None;
-        let t_sign = once(|| sig = sign(&msg, b"", &sk, Some(0), None));
+        let t_sign = once(|| sig = sign(&msg, b"", &sk, Some(0), None).ok());
         let sig = sig.unwrap();
         let t_verify = repeated(200, || assert!(verify(&msg, &sig, b"", &pk)));
 
@@ -65,7 +65,7 @@ fn main() {
     // The fallback is the same whatever shape the stateful side has.
     let (sk, pk) = keygen(&seed, Structure::balanced(5).unwrap()).unwrap();
     let mut fb = None;
-    let t_sign = once(|| fb = sign(&msg, b"", &sk, None, None));
+    let t_sign = once(|| fb = sign(&msg, b"", &sk, None, None).ok());
     let fb = fb.unwrap();
     let t_verify = repeated(50, || assert!(verify(&msg, &fb, b"", &pk)));
     println!(
@@ -81,7 +81,7 @@ fn main() {
     // The largest stateful signature, at the deepest leaf of the deepest tree.
     let structure = Structure::unbalanced(255);
     let (sk, pk) = keygen(&seed, structure).unwrap();
-    let last = structure.budget() - 1;
+    let last = (structure.budget() - 1) as u64;
     let big = sign(&msg, b"", &sk, Some(last), None).unwrap();
     let t_verify = repeated(200, || assert!(verify(&msg, &big, b"", &pk)));
     println!(

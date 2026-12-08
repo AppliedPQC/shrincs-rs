@@ -5,7 +5,7 @@ name: Tests
 #
 #   check    the crate itself: formatting, lints, and the tests that need
 #            nothing fetched -- the draft's own vectors among them, since
-#            tests/kat.json is committed.
+#            tests/kat.json and tests/upstream/ are committed.
 #   nist     the stateless component against NIST's ACVP vectors, which are
 #            67 MB and so are cached rather than fetched every run.
 #   interop  the two implementations pointed at each other, which needs the
@@ -151,9 +151,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      # The vectors in tests/kat.json must still be what the reference
-      # produces, so a change upstream shows up here rather than silently
-      # leaving the crate tested against a stale copy. Only the vectors are
+      # The vectors in tests/kat.json and tests/upstream/ must still be what
+      # the reference produces, so a change upstream shows up here rather than
+      # silently leaving the crate tested against a stale copy. Only the vectors are
       # compared: upstream moving to a commit that produces the same ones
       # passes, since the crate is then still tested against current values.
       - name: The committed vectors still match upstream

@@ -29,7 +29,7 @@ mod blake3_suite {
         let (sk, pk) = Alt::keygen(&seed, structure).unwrap();
         assert_eq!(Alt::HASH, "BLAKE3");
 
-        for c in 0..structure.budget() {
+        for c in 0..structure.budget() as u64 {
             let sig = Alt::sign(b"over blake3", b"", &sk, Some(c), None).unwrap();
             assert!(Alt::verify(b"over blake3", &sig, b"", &pk));
             assert!(!Alt::verify(b"tampered", &sig, b"", &pk));

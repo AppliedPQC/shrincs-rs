@@ -94,7 +94,7 @@ fn budget_exhaustion_falls_back_rather_than_failing() {
     let seed = [3u8; 48];
     let structure = Structure::unbalanced(4);
     let (sk, pk) = keygen(&seed, structure).unwrap();
-    for c in 0..structure.budget() {
+    for c in 0..structure.budget() as u64 {
         let s = sign(b"m", b"", &sk, Some(c), None).unwrap();
         assert!(
             s.len() < SL_SIGNATURE_SIZE,
@@ -102,7 +102,7 @@ fn budget_exhaustion_falls_back_rather_than_failing() {
         );
         assert!(verify(b"m", &s, b"", &pk));
     }
-    let past = sign(b"m", b"", &sk, Some(structure.budget()), None).unwrap();
+    let past = sign(b"m", b"", &sk, Some(structure.budget() as u64), None).unwrap();
     assert_eq!(
         past.len(),
         SL_SIGNATURE_SIZE,

@@ -12,7 +12,7 @@
 //! SHA-256. The 22-byte address this crate uses *is* FIPS 205's compressed
 //! `ADRS_c`.
 //!
-//! The vectors are ~37 MB and are not committed. Fetch them with
+//! The vectors are ~67 MB and are not committed. Fetch them with
 //! `./fetch-vectors.sh`, or set `ACVP_DIR`. Without them these tests skip.
 
 use serde_json::Value;

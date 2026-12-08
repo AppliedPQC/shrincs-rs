@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-"""Regenerate tests/kat.json from the draft's own reference implementation.
+"""Regenerate the crate's vectors from the draft's own reference implementation.
 
 The vectors this crate is tested against come from upstream, not from this
 crate, so they check it against the specification rather than against itself.
-This script fetches that implementation and runs it.
+This script fetches that implementation and runs it. It writes two sets:
+
+    tests/kat.json      built here by driving upstream's functions: one
+                        component value per grinding step, and every leaf of
+                        four tree shapes
+    tests/upstream/     upstream's own published vectors, made by its
+                        gen_test_vectors.py. Upstream commits only their
+                        SHA-256 fingerprints, so the script first checks that
+                        what it generated reproduces those, and copies the
+                        fingerprints alongside.
 
     ./regenerate-kat.py [--repo DIR] [--check]
 
@@ -12,11 +21,14 @@ temporary directory. The upstream commit is recorded in the output, so a
 regenerated file that differs shows both that and the changed vectors.
 
 With --check it writes nothing, and instead compares what upstream produces
-against the committed file. Only the vectors count: upstream moving to a new
+against the committed files. Only the vectors count: upstream moving to a new
 commit that produces the same vectors passes, with a note, since the crate is
 then still tested against current values.
 """
 import argparse, hashlib, json, os, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+UPSTREAM_VECTORS = ("keygen.csv", "signatures_valid.csv")
 
 UPSTREAM = "https://github.com/SHRINCS/shrincs-bip"
 
@@ -108,12 +120,62 @@ def main():
         R, commit = load(repo)
         print("upstream commit %s" % commit)
         kat = build(R, commit)
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "kat.json")
+        published = generate_published(repo)
+    out = os.path.join(HERE, "tests", "kat.json")
     if args.check:
-        return check(kat, out)
+        return check(kat, out) | check_published(published)
     with open(out, "w") as fh:
         json.dump(kat, fh, indent=1)
     print("wrote %s" % out)
+    dest = os.path.join(HERE, "tests", "upstream")
+    os.makedirs(dest, exist_ok=True)
+    for name, (csv, fp) in published.items():
+        with open(os.path.join(dest, name), "wb") as fh:
+            fh.write(csv)
+        with open(os.path.join(dest, name + ".fp"), "wb") as fh:
+            fh.write(fp)
+        print("wrote tests/upstream/%s" % name)
+    return 0
+
+def generate_published(repo):
+    """Runs upstream's gen_test_vectors.py and returns {name: (csv, fingerprint)}.
+
+    Upstream keeps the CSVs out of git and commits a SHA-256 fingerprint of
+    each, so a generated file is accepted only if it hashes to the committed
+    fingerprint. The script rewrites those fingerprint files as it runs; they
+    are restored afterwards so an existing checkout is left as it was.
+    """
+    vecdir = os.path.join(repo, "test_vectors")
+    committed = {}
+    for name in UPSTREAM_VECTORS:
+        with open(os.path.join(vecdir, name + ".fp"), "rb") as fh:
+            committed[name] = fh.read()
+    try:
+        subprocess.check_call([sys.executable, "gen_test_vectors.py"], cwd=repo)
+        out = {}
+        for name in UPSTREAM_VECTORS:
+            with open(os.path.join(vecdir, name), "rb") as fh:
+                csv = fh.read()
+            if hashlib.sha256(csv).hexdigest().encode() + b"\n" != committed[name]:
+                sys.exit("upstream's %s does not reproduce its committed fingerprint" % name)
+            out[name] = (csv, committed[name])
+        print("  upstream vectors reproduce their committed fingerprints")
+        return out
+    finally:
+        for name in UPSTREAM_VECTORS:
+            with open(os.path.join(vecdir, name + ".fp"), "wb") as fh:
+                fh.write(committed[name])
+
+def check_published(published):
+    stale = []
+    for name, (csv, _) in published.items():
+        path = os.path.join(HERE, "tests", "upstream", name)
+        if not os.path.exists(path) or open(path, "rb").read() != csv:
+            stale.append(name)
+    if stale:
+        print("tests/upstream is stale (%s); run ./regenerate-kat.py" % ", ".join(stale))
+        return 1
+    print("tests/upstream matches upstream's published vectors")
     return 0
 
 def check(kat, path):
