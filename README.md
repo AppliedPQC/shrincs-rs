@@ -1,285 +1,184 @@
 # shrincs
 
-A Rust reference implementation of [SHRINCS](https://github.com/SHRINCS/shrincs-bip),
-the semi-stateful hash-based signature scheme posted to bitcoin-dev on
-27 August 2026 as a draft BIP.
+A Rust implementation of [SHRINCS](https://github.com/SHRINCS/shrincs-bip), the
+hash-based post-quantum signature scheme proposed as a draft BIP for Bitcoin.
+One 48-byte public key signs in two ways. The stateful path makes signatures
+from 548 bytes and needs a counter that never repeats. The stateless SLH-DSA
+fallback makes 5,777-byte signatures and needs no state, so losing the counter
+costs bytes rather than funds. The crate implements shrincs-bip at commit
+[`f6ec72b`](https://github.com/SHRINCS/shrincs-bip/commit/f6ec72bce4835a4b881a759c464c34c1aeb6d7a8)
+(7 December 2026), which is also its version. It reproduces upstream's
+published vectors byte for byte, and it cross-verifies against the reference
+Python in both directions. The stateless half passes NIST's FIPS 205 vectors.
+A stateful signature verifies in about 0.18 ms and the fallback in about 1.1 ms.
 
-> **Not for production.** The draft says so of itself: its security proof is
-> a work in progress, its own test vectors are a first handful rather than the
-> comprehensive set it lists as required to leave Draft, and it is not yet
-> submitted to the BIPs repository. This crate has had no audit. It exists to
-> be read beside the specification and to check claims against.
->
-> It tracks upstream [`f6ec72b`](https://github.com/SHRINCS/shrincs-bip/commit/f6ec72bce4835a4b881a759c464c34c1aeb6d7a8)
-> (7 December 2026). Signatures from 0.1, which tracked an earlier commit, do
-> not verify here: upstream changed the stateful grinding hash in
-> [#62](https://github.com/SHRINCS/shrincs-bip/pull/62). Keys and stateless
-> signatures are unchanged.
+> **Not for production.** The draft is experimental and says so: its security
+> proof is a work in progress, and its comprehensive test vectors are still to
+> come. This crate has had no audit. It is written to be read beside the
+> specification and to check claims against.
 
-## The scheme in one paragraph
+## Design
 
-One 48-byte public key carries two signing paths. The **stateful** path signs
-with a WOTS+C leaf of an FXMSS tree, from 548 bytes, and needs a counter that
-must never repeat. The **stateless** fallback is SLH-DSA under a non-standard
-parameter set, a fixed 5,777 bytes, and needs no state at all. Either verifies
-against the same key, so losing the counter costs signature size rather than
-funds. The two are cross-bound — each path's message digest carries the other
-path's root — so neither component can be lifted out and used on its own.
+```
+                            seed (48 B)
+                                 |
+               +-----------------+-----------------+
+               |                                   |
+     stateful: FXMSS tree              stateless: SLH-DSA hypertree
+     of WOTS+C one-time keys           d=5, h'=9, FORS k=10, a=13
+               |                                   |
+            sf_root                             sl_root
+               +-----------------+-----------------+
+                                 |
+         public key = pk_seed || sl_root || sf_root      (48 B)
 
-## Usage
-
-```rust
-use shrincs::{keygen, sign, verify, Structure};
-
-let seed = [7u8; 48];
-let (sk, pk) = keygen(&seed, Structure::balanced(3).unwrap()).unwrap();   // budget 2^3 = 8
-
-// Stateful. The caller owns the counter; see the warning below.
-let sig = sign(b"hello", b"", &sk, Some(0), None).unwrap();
-assert_eq!(sig.len(), 580);
-assert!(verify(b"hello", &sig, b"", &pk));
-
-// No counter available: the fallback signs instead, and still verifies.
-let fallback = sign(b"hello", b"", &sk, None, None).unwrap();
-assert_eq!(fallback.len(), 5777);
-assert!(verify(b"hello", &fallback, b"", &pk));
-
-// The public key can be read back out of the secret key without hashing.
-assert_eq!(shrincs::pubkey_from_seckey(&sk), pk);
+   sign(.., Some(counter), ..)   ->  stateful signature   548 to 4,619 B
+   sign(.., None, ..)            ->  stateless signature        5,777 B
 ```
 
-`keygen` and `sign` return `Result<_, shrincs::Error>`, with the two errors
-the draft names, `InvalidFxmssStructure` and `WotsCGrindExhausted`, and two of
-this crate's own: `ContextTooLong` for a context of 256 bytes or more, and
-`TooManyLeaves` for the work ceiling described under tree shapes. `verify`
-returns `bool` and never errors: a malformed signature is simply invalid.
+**Two paths, cross-bound.** Both trees are derived from one seed, and the public
+key commits to both roots. Each path's message digest includes the other
+path's root, so neither half can be lifted out and verified on its own. The
+first byte of a signature says which path made it.
 
-## The state counter is the sharp edge
+**Stateful: WOTS+C leaves in an FXMSS tree.** Each leaf is a WOTS+C one-time key
+of 32 chains of length 16. Plain WOTS appends checksum chains to stop an
+attacker from advancing a chain. WOTS+C drops them: the signer grinds a 16-bit
+counter until the message digits sum to exactly 240. Every verification then
+walks the same 32 × 15 − 240 = 240 chain steps, whatever the message. The
+leaves hang in a tree of height 255, in one of two shapes:
 
-Signing twice under one counter value hands anyone who sees both signatures
-the ability to forge a third. The draft's rules are MUST-level, and this crate
-cannot enforce them for you:
-
-- persist the counter **before** releasing the signature;
-- never restore it from a backup, export it, or sign concurrently with it;
-- when the counter is uncertain, pass `None` and take the larger signature.
-
-Two things soften this compared with XMSS or LMS. Every key pair carries the
-stateless fallback by construction, so lost state costs bytes rather than
-funds; and reuse is publicly detectable, since each stateful signature exposes
-its leaf position, so a repeat under one key is visible before the second
-transaction confirms.
-
-## Tree shapes
-
-| | budget | signature |
+| Shape | Signatures | Signature size |
 |---|---|---|
-| `Structure::unbalanced(d)` | `d + 1` | 548 B rising by 16 or 17 per signature |
-| `Structure::balanced(d)` | `2^d` | fixed, `531 + 16·d + ⌈d/8⌉` bytes (612 at `d = 5`) |
+| `Structure::unbalanced(d)` | `d + 1` | 548 B, rising by 16 or 17 B per signature |
+| `Structure::balanced(d)` | `2^d` | fixed, `531 + 16·d + ⌈d/8⌉` B (612 B at `d = 5`) |
 
-Shape does not change the cost at a given budget, only the size curve:
-unbalanced front-loads the small signatures, balanced flattens them. Exhausting
-the budget is not an error — the fallback signs instead.
+Unbalanced puts the smallest signatures first; balanced keeps every signature
+the same size. When the signatures run out, `sign` uses the fallback instead
+of failing. Balanced trees go to depth 64, the draft's `BXMSS_MAX_DEPTH`, so
+`Structure::budget()` returns a `u128`. Separately, `keygen` and `sign` refuse
+a stateful tree of more than 2^16 leaves by default. Building one that large
+takes about 24 seconds, so a corrupt or hostile structure fails at once instead
+of running for days. `keygen_with_limit` and `sign_with_limit` raise the
+ceiling.
 
-Two limits apply to the balanced shape, and they answer different questions.
-`Structure::balanced(d)` accepts `d` up to 64, the draft's `BXMSS_MAX_DEPTH`
-([SHRINCS/shrincs-bip#93](https://github.com/SHRINCS/shrincs-bip/pull/93)):
-node indices are at most 64 bits, so every counter a `u64` can hold names a
-leaf. The budget `2^64` itself does not fit a `u64`, so
-`Structure::budget()` returns a `u128`. A key whose structure bytes name a
-deeper tree, or no shape at all, is refused by `sign` with
-`InvalidFxmssStructure` on both paths, as the draft does.
-Separately, `keygen` and `sign` refuse a tree of more than `2^16` leaves, about
-24 seconds of work on the machine measured below, so that a structure from an
-untrusted or corrupted source fails at once instead of running for days. For a
-deeper tree you mean to pay for, `Shrincs256::keygen_with_limit` and
-`sign_with_limit` raise that ceiling. A depth of zero gives a budget of zero:
-its one leaf would sit at height 255, the byte that marks a fallback
-signature.
+**Stateless: SLH-DSA with a smaller budget.** The fallback is FIPS 205 SLH-DSA
+with a non-standard parameter set. It cuts the signature budget from 2^64 to
+2^40 per key, and the size from 7,856 bytes (SLH-DSA-SHA2-128s) to 5,777 bytes.
+The parameter set is a value, not a constant. That is how the same code also
+runs at NIST's standard sets, and how it is checked against NIST's vectors.
 
-## Testing
+**One hash.** Every function is built from SHA-256, as FIPS 205 builds its
+category-1 SHA2 functions, with 16-byte nodes. `Shrincs256` and the crate-root functions
+are the specified scheme. The hash sits behind the `HashSuite` trait, and the
+`blake3` feature adds a second suite. A BLAKE3 instance is not SHRINCS, though:
+it does not interoperate, and `tests/suites.rs` checks that it doesn't.
 
-```sh
-cargo test
-```
-
-There are two independent cross-checks, against two different authorities.
-
-**Against the draft.** Two sets of vectors come from the draft's reference
-Python, `impl/shrincs.py`, so they check this crate against the specification
-rather than against itself. `./regenerate-kat.py` rebuilds both from upstream,
-and with `--check` confirms the committed copies are still current.
-
-- `tests/upstream/` is upstream's own published set, made by its
-  `gen_test_vectors.py`: keys for six tree shapes, and six signatures
-  including leaves deeper than 64 levels in a depth-255 unbalanced tree.
-  Upstream commits only their SHA-256 fingerprints, so the script checks the
-  regenerated files against those before copying them, and `tests/upstream.rs`
-  checks them again. Each key and signature must match byte for byte.
-- `tests/kat.json` is built by the script calling upstream's functions
-  directly. It covers the grinding component, key generation, every stateful
-  signature of four trees across both shapes, and the stateless fallback.
-
-Alongside them:
-
-- `verify_parameter_consistency()` re-derives every size the draft states from
-  its defining equations, so a mistyped constant fails the suite rather than
-  silently producing a scheme that is not SHRINCS;
-- the constant-sum property is asserted directly — the verifier walks
-  `32 × 15 − 240 = 240` chain steps for every message, which is the whole point
-  of WOTS+C over a checksum;
-- tampering tests cover message swaps, context swaps, single flipped bits at
-  four positions, and verification under the wrong key, on both paths;
-- `the_whole_message_is_signed_not_a_prefix` probes for the prefix-truncation
-  defect the C++ repository documents, across six message lengths.
-
-There is no comprehensive suite for SHRINCS yet, and will not be until the
-draft advances: it lists comprehensive test vectors as still to do, and as
-required to move from Draft to Complete. Nothing in Wycheproof covers hash-based signatures
-either. What is above is the substitute — the draft's own reference for the
-scheme, and NIST's for the half of it that is FIPS 205.
-
-**Cross-verification.** Byte-equality tests only the signer: if both sides
-produce the same bytes, nothing has been learned about either verifier.
-`./interop.py` points the two implementations at each other instead, over
-randomly generated shapes, depths, counters, messages and contexts.
-
-```
-upstream f6ec72b, 40 random cases
-  rust signs   -> python verifies : 40/40
-  python signs -> rust verifies   : 120/120 agree (40 accept, 80 reject)
-  explicit opt_rand, byte-identical: 40/40
-  opt_rand changes the stateless signature : 11/11
-  opt_rand ignored by the stateful path    : 29/29
-cross-verification: OK
-```
-
-The rejections are the point. Each case is repeated with one bit flipped in the
-message and one bit flipped in the signature, and this crate must reject exactly
-what upstream rejects — a verifier that accepted too much and one that accepted
-too little would both fail, where byte-equality would notice neither.
-
-The last three lines pin the caller-supplied randomness. The draft says
-`opt_rand` is "unused in the stateful path", which is two claims rather than
-one: on the stateless path a different value must produce a different
-signature, and on the stateful path it must produce the same one. Both are
-checked against upstream, along with the two implementations agreeing byte for
-byte when handed the same explicit value rather than falling back to the
-deterministic default.
-
-**Against NIST.** The stateless component is FIPS 205 under a non-standard
-parameter set, and that claim is only worth something if the shared machinery
-really is FIPS 205. The parameter set is therefore a value rather than a
-constant, so the same WOTS-TW, XMSS, hypertree, FORS, address and hash code can
-be instantiated at the *standard* sets and run against NIST's ACVP vectors:
-
-```sh
-./fetch-vectors.sh      # ~67 MB, not committed; without it the tests skip
-cargo test --release --test acvp
-```
-
-```
-keyGen: 20 NIST vectors reproduced
-sigGen:  7 NIST vectors reproduced byte for byte
-sigVer:  4 accepted, 24 correctly rejected
-           4  invalid signature - too large
-           4  invalid signature - too small
-           4  modified message
-           4  modified signature - R
-           4  modified signature - SIGFORS
-           4  modified signature - SIGHT
-           4  valid signature and message - signature should verify successfully
-```
-
-The `sigVer` file is the part a hand-rolled tamper test cannot match: NIST
-curates six distinct failure modes and mixes them with valid cases, so passing
-means the verifier rejects for the right reasons rather than rejecting
-everything.
-
-This works because for the category-1 SHA2 sets the two coincide exactly. `F`,
-`H`, `T` and `PRF` are all `SHA256(pk_seed || 0^48 || ADRS_c || .)[..16]`,
-`PRF_msg` is HMAC-SHA-256 truncated the same way, `H_msg` is MGF1 over SHA-256,
-and the 22-byte address this crate uses *is* FIPS 205's compressed `ADRS_c`.
-The draft writes `H_msg` as a single digest with four zero bytes appended, which
-is MGF1's first block; writing it as MGF1 is what lets `SLH-DSA-SHA2-128f`, which
-needs `m = 34` and so a second block, run through the same code.
-
-## Choosing a hash
-
-The draft specifies SHA-256 and nothing else, deliberately: it is the hash
-Bitcoin consensus already has. `Shrincs256`, and the free functions at the crate
-root, are that scheme.
-
-The construction itself does not depend on SHA-256, so the primitive sits behind
-a trait. A suite supplies a digest, a keyed mode, and how much padding follows
-the seed; the nine named functions of the draft are derived from those once.
-BLAKE3 is included behind the `blake3` feature as a second instantiation. That
-feature needs a newer Rust than the crate otherwise does, since blake3 pulls a
-dependency on edition 2024; `rust-version` in the manifest describes the default
-build.
-
-```rust
-use shrincs::{Shrincs, Shrincs256, hash::Sha256};
-type Spec = Shrincs<Sha256>;          // identical to Shrincs256
-```
-
-**A scheme instantiated with any suite other than SHA-256 is not SHRINCS.** It
-does not interoperate, the draft's security argument does not transfer, and the
-known-answer tests do not apply. `tests/suites.rs` asserts the non-interoperability
-rather than leaving it to be assumed: same seed and shape give different keys, and
-a signature made under one suite fails under the other.
+| Module | Contents |
+|---|---|
+| `params` | every constant, re-derived from its formula by `verify_parameter_consistency()` |
+| `hash` | the tweakable hashes (`F`, `H`, `T`, `PRF`, `H_msg`, `H_grind`) and `HashSuite` |
+| `adrs` | the 22-byte compressed address |
+| `wots` | WOTS+C (stateful) and WOTS-TW (stateless) one-time signatures |
+| `fxmss` | the stateful tree: shapes, leaf selection, authentication paths |
+| `stateless` | FORS, XMSS, the hypertree and SLH-DSA |
+| `lib.rs` | `keygen`, `sign`, `verify`, `pubkey_from_seckey`, `Structure`, `Error` |
 
 ## Performance
 
-`cargo run --release --example bench`. Signing and key generation are timed
-once, verification over 200 iterations, since verification is the operation
-every node runs and is fast enough that a single sample is noise.
-
-Measured on an Intel Xeon Platinum, 4 vCPU with 2 threads per core, 14 GB of
-memory, Ubuntu 24.04.3 with kernel 6.8, `rustc` 1.98.0 targeting
-`x86_64-unknown-linux-gnu`. A shared cloud vCPU rather than a dedicated core,
-which is worth knowing when comparing against numbers from bare metal.
-
-| Configuration | Budget | Signature | Key generation | Signing | Verification |
+| Configuration | Signatures | Size | Key generation | Signing | Verification |
 |---|---|---|---|---|---|
-| UXMSS d=8 | 9 | 548 B | 220 ms | 4 ms | 0.18 ms |
-| UXMSS d=255 | 256 | 548 B | 310 ms | 98 ms | 0.18 ms |
-| BXMSS d=5 | 32 | 612 B | 225 ms | 12 ms | 0.18 ms |
-| BXMSS d=8 | 256 | 660 B | 310 ms | 98 ms | 0.19 ms |
-| BXMSS d=10 | 1,024 | 693 B | 600 ms | 390 ms | 0.19 ms |
-| stateless fallback | 2⁴⁰ | 5,777 B | — | 1,240 ms | 1.10 ms |
+| unbalanced, d=8 | 9 | 548 B | 220 ms | 4 ms | 0.18 ms |
+| unbalanced, d=255 | 256 | 548 B | 310 ms | 98 ms | 0.18 ms |
+| balanced, d=5 | 32 | 612 B | 225 ms | 12 ms | 0.18 ms |
+| balanced, d=8 | 256 | 660 B | 310 ms | 98 ms | 0.19 ms |
+| balanced, d=10 | 1,024 | 693 B | 600 ms | 390 ms | 0.19 ms |
+| stateless fallback | 2^40 | 5,777 B | — | 1,240 ms | 1.10 ms |
 | deepest stateful leaf | — | 4,619 B | — | — | 0.37 ms |
 
-Sizes and budgets are exact. Timings are medians of three runs, rounded to the
-run-to-run spread of a few percent.
+Signing and key generation are timed once and verification over 200
+iterations. The table shows medians of three runs, from
+`cargo run --release --example bench` on a shared 4-vCPU Intel Xeon Platinum
+cloud instance (Ubuntu 24.04, `rustc` 1.98). Sizes and signature counts are
+exact. Read the timings as ratios between rows.
 
-Three things this shows.
+- **Verification is almost flat.** The constant sum fixes the chain work, so
+  only the authentication path grows with depth. The deepest leaf is eight
+  times the size of the smallest signature but costs about twice as much to
+  verify, so the worst case is easy to price.
+- **Key generation is mostly the stateless tree.** Every key builds the
+  fallback's 512-leaf top XMSS tree. A 256-leaf stateful tree costs 310 ms in
+  total, against 220 ms for 9 leaves.
+- **The fallback costs only when used.** It signs in about a second and
+  verifies at six times the cost of a stateful signature.
 
-**Verification barely moves with shape.** About 0.18 ms across every stateful
-configuration, because the constant-sum encoding fixes the chain work at 240
-steps whatever the message, and only the Merkle path grows with depth. The
-deepest leaf carries 4,619 bytes against 548, eight times the signature, and
-costs roughly twice as much to verify rather than eight times. This is the
-property consensus needs: the worst case sits close to the typical one, so it
-can be priced without pricing for a rare disaster.
+This is a reference implementation and is naive on purpose: it allocates
+freely and precomputes nothing.
 
-**Key generation is dominated by the component you did not choose.** UXMSS d=255
-builds 256 stateful leaves where d=8 builds nine, yet costs 310 ms against 220.
-Every key pair also builds the stateless root, whose top XMSS tree is 512
-WOTS-TW leaves, and that is the larger part of the work in every row above. The
-stateful shape is close to free at key generation until it gets deep.
+## Usage
 
-**The fallback is the expensive one, and only when it is used.** Signing it takes
-about a second, three times the slowest stateful signing measured here and some
-hundreds of times the cheapest, and verifying it costs six times a stateful
-signature. That is the
-price of losing the state counter, and it is paid per fallback signature rather
-than continuously.
+```toml
+[dependencies]
+shrincs = { git = "https://github.com/AppliedPQC/shrincs-rs" }
+```
 
-Timings are from one machine and are meant for the ratios between rows, not as
-absolutes. This is a reference implementation: it is naive by intent, allocates
-freely, and does no precomputation of the cached seed block that the padding in
-every tweakable hash exists to permit.
+```rust
+use shrincs::{keygen, sign, verify, Error, Structure};
+
+fn main() -> Result<(), Error> {
+    let seed = [7u8; 48]; // use 48 random bytes
+    let (sk, pk) = keygen(&seed, Structure::balanced(5)?)?; // 32 stateful signatures
+
+    let sig = sign(b"hello", b"", &sk, Some(0), None)?; // stateful, counter 0: 612 B
+    assert!(verify(b"hello", &sig, b"", &pk));
+
+    let sig = sign(b"hello", b"", &sk, None, None)?; // stateless fallback: 5,777 B
+    assert!(verify(b"hello", &sig, b"", &pk));
+    Ok(())
+}
+```
+
+The arguments are `sign(message, context, secret_key, counter, opt_rand)`. The
+context may be up to 255 bytes. `opt_rand` adds randomness to the fallback; with
+`None` signing is deterministic.
+
+**You own the counter.** If one counter value signs two messages, anyone who
+sees both signatures can forge a third. The crate cannot enforce this, so:
+
+- save the next counter value before you release a signature;
+- never restore it from a backup, and never sign with it from two places at once;
+- if you are unsure of it, pass `None` and accept the larger signature.
+
+`verify` returns a `bool`. `keygen` and `sign` return `Result<_, shrincs::Error>`:
+`InvalidFxmssStructure` and `WotsCGrindExhausted` come from the draft, and
+`ContextTooLong` and `TooManyLeaves` from this crate.
+
+## Testing
+
+`cargo test` checks the crate against the draft. The cross-verification and
+NIST runs need their inputs fetched first, and all of them run in CI.
+
+| Check | Against | Run |
+|---|---|---|
+| `tests/upstream.rs` | upstream's published vectors, verified against its SHA-256 fingerprints | `cargo test` |
+| `tests/kat.rs` | vectors generated by calling the reference Python's functions directly | `cargo test` |
+| `interop.py` | the reference Python: each side verifies the other's signatures, including bit-flipped ones | `./interop.py --cases 40` |
+| `tests/acvp.rs` | NIST's FIPS 205 ACVP vectors, for the stateless machinery | `./fetch-vectors.sh && cargo test --release --test acvp` |
+
+`./regenerate-kat.py` rebuilds both vector sets from upstream, and `--check`
+confirms the committed copies are current. Other tests cover tampering, the
+constant-sum property, and parameter consistency.
+
+## Version
+
+shrincs-bip has no release numbers: it is a Draft, and no BIP number has been
+assigned. So this crate's version records the upstream commit it implements,
+as semver build metadata. `0.1.0+f6ec72b` is shrincs-bip at `f6ec72b`. A test
+fails if the version and the commit that `tests/kat.json` came from disagree.
+Upstream changed the stateful grinding hash in
+[#62](https://github.com/SHRINCS/shrincs-bip/pull/62), so stateful signatures
+made against earlier commits do not verify here. Keys and stateless signatures
+are unaffected.
 
 ## Licence
 
