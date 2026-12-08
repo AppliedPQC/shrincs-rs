@@ -5,8 +5,11 @@
 //! repository's reference Python as of commit `f6ec72b` (7 December 2026).
 //!
 //! **Not for production.** The draft says so of itself, and so does this: the
-//! scheme has no security proof yet, and this code has had no audit. It is
-//! written to be read beside the specification.
+//! scheme's security proof is a work in progress, and this code has had no
+//! audit. It is written to be read beside the specification.
+//!
+//! The crate's version carries the upstream commit as build metadata:
+//! `0.1.0+f6ec72b` implements shrincs-bip at `f6ec72b`.
 //!
 //! # The shape of the scheme
 //!

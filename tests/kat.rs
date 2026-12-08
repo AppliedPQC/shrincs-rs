@@ -19,6 +19,19 @@ fn kat() -> Value {
 }
 
 #[test]
+fn version_names_the_upstream_commit_the_vectors_came_from() {
+    let k = kat();
+    let commit = k["_commit"].as_str().unwrap();
+    let (_, upstream) = env!("CARGO_PKG_VERSION")
+        .split_once('+')
+        .expect("the version carries the upstream commit as build metadata");
+    assert!(
+        upstream.len() >= 7 && commit.starts_with(upstream),
+        "Cargo.toml names upstream {upstream}, but tests/kat.json came from {commit}"
+    );
+}
+
+#[test]
 fn parameters_match_the_draft() {
     shrincs::verify_parameter_consistency().unwrap();
 }

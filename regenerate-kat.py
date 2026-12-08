@@ -25,7 +25,7 @@ against the committed files. Only the vectors count: upstream moving to a new
 commit that produces the same vectors passes, with a note, since the crate is
 then still tested against current values.
 """
-import argparse, hashlib, json, os, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPSTREAM_VECTORS = ("keygen.csv", "signatures_valid.csv")
@@ -135,6 +135,10 @@ def main():
         with open(os.path.join(dest, name + ".fp"), "wb") as fh:
             fh.write(fp)
         print("wrote tests/upstream/%s" % name)
+    with open(os.path.join(HERE, "Cargo.toml")) as fh:
+        tracked = re.search(r'^version = "[^"+]*\+([0-9a-f]+)"', fh.read(), re.M)
+    if not tracked or not kat["_commit"].startswith(tracked.group(1)):
+        print("now set the version's build metadata in Cargo.toml to +%s" % kat["_commit"][:7])
     return 0
 
 def generate_published(repo):
