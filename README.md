@@ -115,6 +115,30 @@ exact. Read the timings as ratios between rows.
 This is a reference implementation and is naive on purpose: it allocates
 freely and precomputes nothing.
 
+### In comparison columns
+
+The same shapes in the columns used to compare signature schemes, with
+signing averaged over many signatures rather than timed once:
+
+| Configuration | Sign avg (µs) | Verify avg (µs) | Signature (B) | Public key (B) | Sig + PK (B) | Max signatures/key |
+|---|---:|---:|---:|---:|---:|---|
+| stateful, unbalanced d=8, first signature | 900 | 50 | 548 | 48 | 596 | 9, then 2^40 stateless |
+| stateful, balanced d=10 | 106,000 | 53 | 693 | 48 | 741 | 1,024, then 2^40 stateless |
+| stateful, deepest leaf (unbalanced d=255) | 26,000 | 102 | 4,619 | 48 | 4,667 | 256, then 2^40 stateless |
+| stateless fallback | 337,000 | 309 | 5,777 | 48 | 5,825 | 2^40 |
+
+Medians of three runs of `cargo run --release --example compare`, which
+signs a fresh message each time. Measured on a shared 16-core Intel Xeon
+Platinum 8375C (`rustc` 1.100), a different machine from the table above;
+timings there moved by up to a quarter between sessions. Sizes are exact.
+
+Stateful signing time here is almost all tree building. The reference
+rebuilds the whole stateful tree for every signature, at about 100 µs per
+leaf, so the cost follows the tree's size rather than the signature's: the
+deepest leaf of a 256-leaf tree signs four times faster than any leaf of a
+1,024-leaf one. A signer that keeps the tree pays only for the one-time
+signature.
+
 ## Usage
 
 ```toml
