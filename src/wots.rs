@@ -17,7 +17,7 @@
 //! the code still reads beside the draft while the walking logic exists once.
 
 use crate::adrs::*;
-use crate::hash::{base_2b, Hash, HashSuite};
+use crate::hash::{base_2b, Hash, HashSuite, PkSeed};
 use crate::params::*;
 use crate::Error;
 
@@ -25,7 +25,7 @@ fn chain<S: HashSuite>(
     node: Hash,
     start: u32,
     steps: u32,
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
     ty: u8,
 ) -> Hash {
@@ -64,7 +64,7 @@ pub trait WotsVariant {
     /// second chain the address no longer carries it.
     fn secret<S: HashSuite>(
         sk_seed: &[u8],
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         adrs: &mut Adrs,
         i: u32,
         structure: [u8; 2],
@@ -73,14 +73,14 @@ pub trait WotsVariant {
     /// Signer side: the chain indexes, and the prefix a verifier needs to
     /// recover them. An error only where a variant can fail to encode.
     fn encode_sign<S: HashSuite>(
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         digest: &[u8],
         adrs: &mut Adrs,
     ) -> Result<(Vec<u8>, Vec<u32>), Error>;
 
     /// Verifier side: the same indexes, from the digest and that prefix.
     fn encode_verify<S: HashSuite>(
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         digest: &[u8],
         adrs: &mut Adrs,
         prefix: &[u8],
@@ -100,7 +100,7 @@ pub trait WotsVariant {
 /// ends, which is what a Merkle leaf holds.
 pub fn pubkey_gen<S: HashSuite, V: WotsVariant>(
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Hash {
     let structure = adrs.structure();
@@ -117,7 +117,7 @@ pub fn pubkey_gen<S: HashSuite, V: WotsVariant>(
 pub fn sign<S: HashSuite, V: WotsVariant>(
     digest: &[u8],
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Result<Vec<u8>, Error> {
     let structure = adrs.structure();
@@ -137,7 +137,7 @@ pub fn sign<S: HashSuite, V: WotsVariant>(
 pub fn pubkey_from_sig<S: HashSuite, V: WotsVariant>(
     sig: &[u8],
     digest: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Option<Hash> {
     if sig.len() < V::PREFIX + V::chains_size() {
@@ -186,7 +186,7 @@ impl WotsVariant for WotsTw {
 
     fn secret<S: HashSuite>(
         sk_seed: &[u8],
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         adrs: &mut Adrs,
         i: u32,
         _structure: [u8; 2],
@@ -196,7 +196,7 @@ impl WotsVariant for WotsTw {
     }
 
     fn encode_sign<S: HashSuite>(
-        _pk_seed: &[u8],
+        _pk_seed: &PkSeed<S>,
         digest: &[u8],
         _adrs: &mut Adrs,
     ) -> Result<(Vec<u8>, Vec<u32>), Error> {
@@ -204,7 +204,7 @@ impl WotsVariant for WotsTw {
     }
 
     fn encode_verify<S: HashSuite>(
-        _pk_seed: &[u8],
+        _pk_seed: &PkSeed<S>,
         digest: &[u8],
         _adrs: &mut Adrs,
         _prefix: &[u8],
@@ -213,14 +213,18 @@ impl WotsVariant for WotsTw {
     }
 }
 
-pub fn wots_tw_pubkey_gen<S: HashSuite>(sk_seed: &[u8], pk_seed: &[u8], adrs: &mut Adrs) -> Hash {
+pub fn wots_tw_pubkey_gen<S: HashSuite>(
+    sk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
+    adrs: &mut Adrs,
+) -> Hash {
     pubkey_gen::<S, WotsTw>(sk_seed, pk_seed, adrs)
 }
 
 pub fn wots_tw_sign<S: HashSuite>(
     message: &[u8],
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Vec<u8> {
     sign::<S, WotsTw>(message, sk_seed, pk_seed, adrs).expect("WOTS-TW encoding cannot fail")
@@ -229,7 +233,7 @@ pub fn wots_tw_sign<S: HashSuite>(
 pub fn wots_tw_pubkey_from_sig<S: HashSuite>(
     sig: &[u8],
     message: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Hash {
     pubkey_from_sig::<S, WotsTw>(sig, message, pk_seed, adrs).expect("WOTS-TW encoding cannot fail")
@@ -246,7 +250,7 @@ pub struct WotsC;
 /// exhausting all 2^16, and so of [`Error::WotsCGrindExhausted`], below
 /// 2^-1450.
 pub fn wots_c_grind<S: HashSuite>(
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     digest: &[u8],
     adrs: &mut Adrs,
 ) -> Result<(u16, Vec<u32>), Error> {
@@ -263,7 +267,7 @@ pub fn wots_c_grind<S: HashSuite>(
 
 /// Recomputes the indexes a counter claims, and rejects any that miss the sum.
 pub fn wots_c_map_digest<S: HashSuite>(
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     digest: &[u8],
     adrs: &mut Adrs,
     counter: u16,
@@ -291,7 +295,7 @@ impl WotsVariant for WotsC {
     /// iteration sees does not, which is why a verifier never needs the shape.
     fn secret<S: HashSuite>(
         sk_seed: &[u8],
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         adrs: &mut Adrs,
         i: u32,
         structure: [u8; 2],
@@ -306,7 +310,7 @@ impl WotsVariant for WotsC {
     }
 
     fn encode_sign<S: HashSuite>(
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         digest: &[u8],
         adrs: &mut Adrs,
     ) -> Result<(Vec<u8>, Vec<u32>), Error> {
@@ -315,7 +319,7 @@ impl WotsVariant for WotsC {
     }
 
     fn encode_verify<S: HashSuite>(
-        pk_seed: &[u8],
+        pk_seed: &PkSeed<S>,
         digest: &[u8],
         adrs: &mut Adrs,
         prefix: &[u8],
@@ -333,14 +337,18 @@ impl WotsVariant for WotsC {
     }
 }
 
-pub fn wots_c_pubkey_gen<S: HashSuite>(sk_seed: &[u8], pk_seed: &[u8], adrs: &mut Adrs) -> Hash {
+pub fn wots_c_pubkey_gen<S: HashSuite>(
+    sk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
+    adrs: &mut Adrs,
+) -> Hash {
     pubkey_gen::<S, WotsC>(sk_seed, pk_seed, adrs)
 }
 
 pub fn wots_c_sign<S: HashSuite>(
     digest: &[u8],
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Result<Vec<u8>, Error> {
     sign::<S, WotsC>(digest, sk_seed, pk_seed, adrs)
@@ -349,7 +357,7 @@ pub fn wots_c_sign<S: HashSuite>(
 pub fn wots_c_pubkey_from_sig<S: HashSuite>(
     sig: &[u8],
     digest: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Option<Hash> {
     pubkey_from_sig::<S, WotsC>(sig, digest, pk_seed, adrs)
