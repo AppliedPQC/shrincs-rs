@@ -5,7 +5,7 @@
 //! standard's analysis rather than asking for a new one.
 
 use crate::adrs::*;
-use crate::hash::{base_2b, Hash, HashSuite};
+use crate::hash::{base_2b, Hash, HashSuite, PkSeed};
 use crate::params::*;
 use crate::wots::*;
 
@@ -15,7 +15,7 @@ pub fn xmss_node<S: HashSuite>(
     sk_seed: &[u8],
     node_index: u32,
     node_height: usize,
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Hash {
     if node_height == 0 {
@@ -34,7 +34,7 @@ pub fn xmss_sign<S: HashSuite>(
     message: &[u8],
     sk_seed: &[u8],
     keypair: u32,
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
     p: &SlhParams,
 ) -> Vec<u8> {
@@ -51,7 +51,7 @@ pub fn xmss_pubkey_from_sig<S: HashSuite>(
     keypair: u32,
     sig: &[u8],
     message: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
     p: &SlhParams,
 ) -> Hash {
@@ -77,7 +77,7 @@ pub fn xmss_pubkey_from_sig<S: HashSuite>(
 pub fn hypertree_sign<S: HashSuite>(
     message: &[u8],
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     mut tree: u64,
     mut leaf: u32,
     p: &SlhParams,
@@ -101,7 +101,7 @@ pub fn hypertree_sign<S: HashSuite>(
 pub fn hypertree_verify<S: HashSuite>(
     message: &[u8],
     sig: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     mut tree: u64,
     mut leaf: u32,
     sl_root: &[u8],
@@ -125,7 +125,7 @@ pub fn hypertree_verify<S: HashSuite>(
 
 fn fors_sk_gen<S: HashSuite>(
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
     node_index: u32,
 ) -> Hash {
@@ -139,7 +139,7 @@ fn fors_node<S: HashSuite>(
     sk_seed: &[u8],
     node_index: u32,
     node_height: usize,
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
 ) -> Hash {
     if node_height == 0 {
@@ -160,7 +160,7 @@ fn fors_node<S: HashSuite>(
 pub fn fors_sign<S: HashSuite>(
     digest: &[u8],
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
     p: &SlhParams,
 ) -> Vec<u8> {
@@ -180,7 +180,7 @@ pub fn fors_sign<S: HashSuite>(
 pub fn fors_pubkey_from_sig<S: HashSuite>(
     sig: &[u8],
     digest: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     adrs: &mut Adrs,
     p: &SlhParams,
 ) -> Hash {
@@ -216,7 +216,7 @@ pub fn fors_pubkey_from_sig<S: HashSuite>(
 
 fn digest_message<S: HashSuite>(
     r: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     sl_root: &[u8],
     m: &[&[u8]],
     p: &SlhParams,
@@ -268,6 +268,7 @@ pub fn slh_dsa_sign_internal<S: HashSuite>(
     p: &SlhParams,
 ) -> Vec<u8> {
     let r = S::prf_msg_sl(sk_prf, opt_rand.unwrap_or(pk_seed), m);
+    let pk_seed = &PkSeed::<S>::new(pk_seed);
     let (fors_digest, tree, leaf) = digest_message::<S>(&r, pk_seed, sl_root, m, p);
     let mut adrs = Adrs::new();
     adrs.set_tree_address(tree).set_payload0(leaf);
@@ -313,6 +314,7 @@ pub fn slh_dsa_verify_internal<S: HashSuite>(
     let r = &sig[..N];
     let fors_sig = &sig[N..N + p.fors_signature_size()];
     let ht = &sig[N + p.fors_signature_size()..];
+    let pk_seed = &PkSeed::<S>::new(pk_seed);
     let (fors_digest, tree, leaf) = digest_message::<S>(r, pk_seed, sl_root, m, p);
     let mut adrs = Adrs::new();
     adrs.set_tree_address(tree).set_payload0(leaf);

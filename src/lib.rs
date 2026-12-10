@@ -49,7 +49,7 @@ pub mod stateless;
 pub mod wots;
 
 use adrs::Adrs;
-use hash::HashSuite;
+use hash::{HashSuite, PkSeed};
 use params::*;
 
 pub use params::BXMSS_MAX_DEPTH;
@@ -85,6 +85,7 @@ impl core::fmt::Display for Error {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for Error {}
 
 /// The default ceiling on stateful-tree work, counted in WOTS+C leaves.
@@ -209,14 +210,15 @@ impl<S: HashSuite> Shrincs<S> {
             return Err(Error::TooManyLeaves);
         }
         let (sk_seed, sk_prf, pk_seed) = (&seed[0..16], &seed[16..32], &seed[32..48]);
+        let seeded = PkSeed::<S>::new(pk_seed);
         let mut adrs = Adrs::new();
         adrs.set_layer((SPHX_LAYER_COUNT - 1) as u8);
-        let sl_root = stateless::xmss_node::<S>(sk_seed, 0, SHRINCS_SL.h_prime, pk_seed, &mut adrs);
+        let sl_root = stateless::xmss_node::<S>(sk_seed, 0, SHRINCS_SL.h_prime, &seeded, &mut adrs);
         let sf_root = fxmss::fxmss_node::<S>(
             sk_seed,
             0,
             FXMSS_HEIGHT,
-            pk_seed,
+            &seeded,
             structure.0,
             &mut Adrs::new(),
         );
@@ -314,6 +316,7 @@ impl<S: HashSuite> Shrincs<S> {
             return Err(Error::TooManyLeaves);
         }
 
+        let pk_seed = &PkSeed::<S>::new(pk_seed);
         let prefix = [0u8, ctx.len() as u8];
         let bound: [&[u8]; 4] = [&prefix, ctx, sl_root, message];
         let mut adrs = Adrs::new();
@@ -377,6 +380,7 @@ impl<S: HashSuite> Shrincs<S> {
             return false;
         }
 
+        let pk_seed = &PkSeed::<S>::new(pk_seed);
         let prefix = [0u8, ctx.len() as u8];
         let bound: [&[u8]; 4] = [&prefix, ctx, sl_root, message];
         let mut adrs = Adrs::new();

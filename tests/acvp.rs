@@ -18,7 +18,7 @@
 use serde_json::Value;
 use shrincs::{
     adrs::Adrs,
-    hash::Sha256,
+    hash::{PkSeed, Sha256},
     params::{SlhParams, SLH_DSA_SHA2_128F, SLH_DSA_SHA2_128S},
     stateless,
 };
@@ -67,7 +67,9 @@ fn keygen_matches_nist_vectors() {
 
             let mut adrs = Adrs::new();
             adrs.set_layer((p.d - 1) as u8);
-            let root = stateless::xmss_node::<Sha256>(&sk_seed, 0, p.h_prime, &pk_seed, &mut adrs);
+            let pk_seed_state = PkSeed::<Sha256>::new(&pk_seed);
+            let root =
+                stateless::xmss_node::<Sha256>(&sk_seed, 0, p.h_prime, &pk_seed_state, &mut adrs);
 
             let mut got = pk_seed.clone();
             got.extend_from_slice(&root);

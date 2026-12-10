@@ -10,7 +10,7 @@ costs bytes rather than funds. The crate implements shrincs-bip at commit
 (7 December 2026), which is also its version. It reproduces upstream's
 published vectors byte for byte, and it cross-verifies against the reference
 Python in both directions. The stateless half passes NIST's FIPS 205 vectors.
-A stateful signature verifies in about 0.18 ms and the fallback in about 1.1 ms.
+A stateful signature verifies in about 0.02 ms, the fallback in about 0.12 ms.
 
 > **Not for production.** The draft is experimental and says so: its security
 > proof is a work in progress, and its comprehensive test vectors are still to
@@ -77,7 +77,7 @@ it does not interoperate, and `tests/suites.rs` checks that it doesn't.
 | Module | Contents |
 |---|---|
 | `params` | every constant, re-derived from its formula by `verify_parameter_consistency()` |
-| `hash` | the tweakable hashes (`F`, `H`, `T`, `PRF`, `H_msg`, `H_grind`) and `HashSuite` |
+| `hash` | the tweakable hashes (`F`, `H`, `T`, `PRF`, `H_msg`, `H_grind`), `HashSuite`, and `PkSeed`, a key's seed block absorbed once |
 | `adrs` | the 22-byte compressed address |
 | `wots` | WOTS+C (stateful) and WOTS-TW (stateless) one-time signatures |
 | `fxmss` | the stateful tree: shapes, leaf selection, authentication paths |
@@ -88,32 +88,39 @@ it does not interoperate, and `tests/suites.rs` checks that it doesn't.
 
 | Configuration | Signatures | Size | Key generation | Signing | Verification |
 |---|---|---|---|---|---|
-| unbalanced, d=8 | 9 | 548 B | 220 ms | 4 ms | 0.18 ms |
-| unbalanced, d=255 | 256 | 548 B | 310 ms | 98 ms | 0.18 ms |
-| balanced, d=5 | 32 | 612 B | 225 ms | 12 ms | 0.18 ms |
-| balanced, d=8 | 256 | 660 B | 310 ms | 98 ms | 0.19 ms |
-| balanced, d=10 | 1,024 | 693 B | 600 ms | 390 ms | 0.19 ms |
-| stateless fallback | 2^40 | 5,777 B | — | 1,240 ms | 1.10 ms |
-| deepest stateful leaf | — | 4,619 B | — | — | 0.37 ms |
+| unbalanced, d=8 | 9 | 548 B | 26 ms | 0.4 ms | 0.021 ms |
+| unbalanced, d=255 | 256 | 548 B | 36 ms | 11 ms | 0.023 ms |
+| balanced, d=5 | 32 | 612 B | 31 ms | 1.8 ms | 0.023 ms |
+| balanced, d=8 | 256 | 660 B | 37 ms | 11 ms | 0.026 ms |
+| balanced, d=10 | 1,024 | 693 B | 71 ms | 45 ms | 0.022 ms |
+| stateless fallback | 2^40 | 5,777 B | — | 151 ms | 0.12 ms |
+| deepest stateful leaf | — | 4,619 B | — | — | 0.041 ms |
 
 Signing and key generation are timed once and verification over 200
 iterations. The table shows medians of three runs, from
-`cargo run --release --example bench` on a shared 4-vCPU Intel Xeon Platinum
-cloud instance (Ubuntu 24.04, `rustc` 1.98). Sizes and signature counts are
-exact. Read the timings as ratios between rows.
+`cargo run --release --example bench` on a shared 16-core Intel Xeon Platinum
+8375C (Ubuntu 24.04, `rustc` 1.100), whose SHA extensions make SHA-256 cheap.
+Sizes and signature counts are exact. Read the timings as ratios between rows.
+Absorbing each key's seed block once (below) took 30% to 50% off every timing
+here: before it, a balanced d=10 signature verified in 0.036 ms and a fallback
+signed in 264 ms.
 
 - **Verification is almost flat.** The constant sum fixes the chain work, so
   only the authentication path grows with depth. The deepest leaf is eight
   times the size of the smallest signature but costs about twice as much to
   verify, so the worst case is easy to price.
 - **Key generation is mostly the stateless tree.** Every key builds the
-  fallback's 512-leaf top XMSS tree. A 256-leaf stateful tree costs 310 ms in
-  total, against 220 ms for 9 leaves.
-- **The fallback costs only when used.** It signs in about a second and
+  fallback's 512-leaf top XMSS tree. A 256-leaf stateful tree costs 37 ms in
+  total, against 26 ms for 9 leaves.
+- **The fallback costs only when used.** It signs in about 0.15 s and
   verifies at six times the cost of a stateful signature.
 
 This is a reference implementation and is naive on purpose: it allocates
-freely and precomputes nothing.
+freely and precomputes one thing. The draft pads `pk_seed` to a whole SHA-256
+block so that a signer or verifier can absorb it once per key, and every
+tweakable hash can continue from that state: one compression instead of two
+for `F`, `H`, `PRF` and `H_grind`, which are nearly all of the hashing. The
+crate does that, in `hash::PkSeed`, and the bytes hashed are the same.
 
 ### In comparison columns
 
@@ -122,18 +129,18 @@ signing averaged over many signatures rather than timed once:
 
 | Configuration | Sign avg (µs) | Verify avg (µs) | Signature (B) | Public key (B) | Sig + PK (B) | Max signatures/key |
 |---|---:|---:|---:|---:|---:|---|
-| stateful, unbalanced d=8, first signature | 900 | 50 | 548 | 48 | 596 | 9, then 2^40 stateless |
-| stateful, balanced d=10 | 106,000 | 53 | 693 | 48 | 741 | 1,024, then 2^40 stateless |
-| stateful, deepest leaf (unbalanced d=255) | 26,000 | 102 | 4,619 | 48 | 4,667 | 256, then 2^40 stateless |
-| stateless fallback | 337,000 | 309 | 5,777 | 48 | 5,825 | 2^40 |
+| stateful, unbalanced d=8, first signature | 410 | 23 | 548 | 48 | 596 | 9, then 2^40 stateless |
+| stateful, balanced d=10 | 47,000 | 24 | 693 | 48 | 741 | 1,024, then 2^40 stateless |
+| stateful, deepest leaf (unbalanced d=255) | 12,000 | 44 | 4,619 | 48 | 4,667 | 256, then 2^40 stateless |
+| stateless fallback | 149,000 | 138 | 5,777 | 48 | 5,825 | 2^40 |
 
 Medians of three runs of `cargo run --release --example compare`, which
-signs a fresh message each time. Measured on a shared 16-core Intel Xeon
-Platinum 8375C (`rustc` 1.100), a different machine from the table above;
-timings there moved by up to a quarter between sessions. Sizes are exact.
+signs a fresh message each time, on the same machine as the table above.
+Timings there have moved by up to a quarter between sessions. Sizes are
+exact.
 
 Stateful signing time here is almost all tree building. The reference
-rebuilds the whole stateful tree for every signature, at about 100 µs per
+rebuilds the whole stateful tree for every signature, at about 45 µs per
 leaf, so the cost follows the tree's size rather than the signature's: the
 deepest leaf of a 256-leaf tree signs four times faster than any leaf of a
 1,024-leaf one. A signer that keeps the tree pays only for the one-time

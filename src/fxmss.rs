@@ -8,7 +8,7 @@
 //! enters key derivation, through the two structure bytes that `PRF` sees.
 
 use crate::adrs::*;
-use crate::hash::{Hash, HashSuite};
+use crate::hash::{Hash, HashSuite, PkSeed};
 use crate::params::*;
 use crate::wots::{wots_c_pubkey_from_sig, wots_c_pubkey_gen, wots_c_sign};
 use crate::{Error, Structure};
@@ -44,7 +44,7 @@ pub(crate) fn fxmss_node<S: HashSuite>(
     sk_seed: &[u8],
     node_index: u64,
     node_height: u8,
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     structure: [u8; 2],
     adrs: &mut Adrs,
 ) -> Hash {
@@ -88,7 +88,7 @@ pub(crate) fn fxmss_sign<S: HashSuite>(
     sk_seed: &[u8],
     leaf_index: u64,
     leaf_height: u8,
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
     structure: [u8; 2],
 ) -> Result<Vec<u8>, Error> {
     let leaf_depth = (FXMSS_HEIGHT - leaf_height) as u32;
@@ -119,7 +119,7 @@ pub fn fxmss_pubkey_from_sig<S: HashSuite>(
     leaf_height: u8,
     sig: &[u8],
     digest: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &PkSeed<S>,
 ) -> Option<Hash> {
     let leaf_depth = (FXMSS_HEIGHT - leaf_height) as u32;
     let head = 2 + WOTS_C_CHAINS_SIZE;
@@ -188,7 +188,7 @@ mod tests {
             &[0; 16],
             1 << 63,
             FXMSS_HEIGHT - 64,
-            &[0; 16],
+            &PkSeed::new(&[0; 16]),
             [FXMSS_SHAPE_BALANCED, 100],
             &mut Adrs::new(),
         );
