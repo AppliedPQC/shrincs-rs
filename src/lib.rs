@@ -85,6 +85,7 @@ impl core::fmt::Display for Error {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for Error {}
 
 /// The default ceiling on stateful-tree work, counted in WOTS+C leaves.
