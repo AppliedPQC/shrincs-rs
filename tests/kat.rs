@@ -109,9 +109,9 @@ fn keys_and_signatures_match_the_reference() {
 #[test]
 fn budget_exhaustion_falls_back_rather_than_failing() {
     let seed = [3u8; 48];
-    let structure = Structure::unbalanced(4);
+    let structure = Structure::unbalanced(4).unwrap();
     let (sk, pk) = keygen(&seed, structure).unwrap();
-    for c in 0..structure.budget() as u64 {
+    for c in 0..structure.budget() {
         let s = sign(b"m", b"", &sk, Some(c), None).unwrap();
         assert!(
             s.len() < SL_SIGNATURE_SIZE,
@@ -119,7 +119,7 @@ fn budget_exhaustion_falls_back_rather_than_failing() {
         );
         assert!(verify(b"m", &s, b"", &pk));
     }
-    let past = sign(b"m", b"", &sk, Some(structure.budget() as u64), None).unwrap();
+    let past = sign(b"m", b"", &sk, Some(structure.budget()), None).unwrap();
     assert_eq!(
         past.len(),
         SL_SIGNATURE_SIZE,
@@ -131,10 +131,10 @@ fn budget_exhaustion_falls_back_rather_than_failing() {
 #[test]
 fn signature_sizes_follow_the_size_law() {
     let seed = [5u8; 48];
-    let (sk, _) = keygen(&seed, Structure::unbalanced(6)).unwrap();
+    let (sk, _) = keygen(&seed, Structure::unbalanced(6).unwrap()).unwrap();
     for c in 0..7u64 {
         let d = (c + 1).min(6) as usize;
-        let want = 1 + N + d.min(64).div_ceil(8) + 2 + WOTS_C_CHAINS_SIZE + d * N;
+        let want = 1 + N + d.min(32).div_ceil(8) + 2 + WOTS_C_CHAINS_SIZE + d * N;
         assert_eq!(
             sign(b"m", b"", &sk, Some(c), None).unwrap().len(),
             want,

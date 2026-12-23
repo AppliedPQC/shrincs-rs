@@ -28,7 +28,7 @@ fn main() {
     let rows = [
         (
             "stateful, unbalanced d=8, first signature",
-            Structure::unbalanced(8),
+            Structure::unbalanced(8).unwrap(),
             Some(0),
             40,
             2000,
@@ -44,7 +44,7 @@ fn main() {
         ),
         (
             "stateful, deepest leaf (unbalanced d=255)",
-            Structure::unbalanced(255),
+            Structure::unbalanced(255).unwrap(),
             Some(255),
             8,
             2000,

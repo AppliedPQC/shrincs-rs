@@ -1,6 +1,6 @@
 [package]
 name = "shrincs"
-version = "0.1.0+f6ec72b"
+version = "0.2.0+72c56c1"
 edition = "2021"
 rust-version = "1.73"
 description = "SHRINCS: a semi-stateful hash-based signature scheme. Reference implementation of the draft BIP."
