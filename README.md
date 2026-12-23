@@ -6,8 +6,8 @@ One 48-byte public key signs in two ways. The stateful path makes signatures
 from 548 bytes and needs a counter that never repeats. The stateless SLH-DSA
 fallback makes 5,777-byte signatures and needs no state, so losing the counter
 costs bytes rather than funds. The crate implements shrincs-bip at commit
-[`f6ec72b`](https://github.com/SHRINCS/shrincs-bip/commit/f6ec72bce4835a4b881a759c464c34c1aeb6d7a8)
-(7 December 2026), which is also its version. It reproduces upstream's
+[`72c56c1`](https://github.com/SHRINCS/shrincs-bip/commit/72c56c18557e030ac49fe7ade8ba054685540d03)
+(18 December 2026), which is also its version. It reproduces upstream's
 published vectors byte for byte, and it cross-verifies against the reference
 Python in both directions. The stateless half passes NIST's FIPS 205 vectors.
 A stateful signature verifies in about 0.02 ms, the fallback in about 0.12 ms.
@@ -32,7 +32,7 @@ A stateful signature verifies in about 0.02 ms, the fallback in about 0.12 ms.
                                  |
          public key = pk_seed || sl_root || sf_root      (48 B)
 
-   sign(.., Some(counter), ..)   ->  stateful signature   548 to 4,619 B
+   sign(.., Some(counter), ..)   ->  stateful signature   548 to 4,615 B
    sign(.., None, ..)            ->  stateless signature        5,777 B
 ```
 
@@ -55,8 +55,8 @@ leaves hang in a tree of height 255, in one of two shapes:
 
 Unbalanced puts the smallest signatures first; balanced keeps every signature
 the same size. When the signatures run out, `sign` uses the fallback instead
-of failing. Balanced trees go to depth 64, the draft's `BXMSS_MAX_DEPTH`, so
-`Structure::budget()` returns a `u128`. Separately, `keygen` and `sign` refuse
+of failing. A tree has a depth of at least 1, and a balanced one of at most 32,
+the draft's `BXMSS_MAX_DEPTH`. Separately, `keygen` and `sign` refuse
 a stateful tree of more than 2^16 leaves by default. Building one that large
 takes about 24 seconds, so a corrupt or hostile structure fails at once instead
 of running for days. `keygen_with_limit` and `sign_with_limit` raise the
@@ -94,7 +94,7 @@ it does not interoperate, and `tests/suites.rs` checks that it doesn't.
 | balanced, d=8 | 256 | 660 B | 37 ms | 11 ms | 0.026 ms |
 | balanced, d=10 | 1,024 | 693 B | 71 ms | 45 ms | 0.022 ms |
 | stateless fallback | 2^40 | 5,777 B | — | 151 ms | 0.12 ms |
-| deepest stateful leaf | — | 4,619 B | — | — | 0.041 ms |
+| deepest stateful leaf | — | 4,615 B | — | — | 0.041 ms |
 
 Signing and key generation are timed once and verification over 200
 iterations. The table shows medians of three runs, from
@@ -131,7 +131,7 @@ signing averaged over many signatures rather than timed once:
 |---|---:|---:|---:|---:|---:|---|
 | stateful, unbalanced d=8, first signature | 410 | 23 | 548 | 48 | 596 | 9, then 2^40 stateless |
 | stateful, balanced d=10 | 47,000 | 24 | 693 | 48 | 741 | 1,024, then 2^40 stateless |
-| stateful, deepest leaf (unbalanced d=255) | 12,000 | 44 | 4,619 | 48 | 4,667 | 256, then 2^40 stateless |
+| stateful, deepest leaf (unbalanced d=255) | 12,000 | 44 | 4,615 | 48 | 4,663 | 256, then 2^40 stateless |
 | stateless fallback | 149,000 | 138 | 5,777 | 48 | 5,825 | 2^40 |
 
 Medians of three runs of `cargo run --release --example compare`, which
@@ -202,14 +202,17 @@ constant-sum property, and parameter consistency.
 
 ## Version
 
-shrincs-bip has no release numbers: it is a Draft, and no BIP number has been
-assigned. So this crate's version records the upstream commit it implements,
-as semver build metadata. `0.1.0+f6ec72b` is shrincs-bip at `f6ec72b`. A test
+shrincs-bip has no release numbers. It is a draft, numbered BIP 363 in an
+[open pull request](https://github.com/bitcoin/bips/pull/2407). So this crate's version records the upstream commit it implements,
+as semver build metadata. `0.2.0+72c56c1` is shrincs-bip at `72c56c1`. A test
 fails if the version and the commit that `tests/kat.json` came from disagree.
 Upstream changed the stateful grinding hash in
 [#62](https://github.com/SHRINCS/shrincs-bip/pull/62), so stateful signatures
-made against earlier commits do not verify here. Keys and stateless signatures
-are unaffected.
+made against earlier commits do not verify here. In
+[#167](https://github.com/SHRINCS/shrincs-bip/pull/167) it cut the leaf index
+from 64 bits to 32. That changes signatures from leaves deeper than 32, and
+rules out balanced trees deeper than 32. Trees of depth zero are no longer valid
+either. Other keys and signatures, and all stateless ones, are unaffected.
 
 ## Licence
 

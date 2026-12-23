@@ -25,11 +25,11 @@ mod blake3_suite {
     #[test]
     fn the_construction_works_over_a_different_primitive() {
         let seed = [2u8; SEED_SIZE];
-        let structure = Structure::unbalanced(3);
+        let structure = Structure::unbalanced(3).unwrap();
         let (sk, pk) = Alt::keygen(&seed, structure).unwrap();
         assert_eq!(Alt::HASH, "BLAKE3");
 
-        for c in 0..structure.budget() as u64 {
+        for c in 0..structure.budget() {
             let sig = Alt::sign(b"over blake3", b"", &sk, Some(c), None).unwrap();
             assert!(Alt::verify(b"over blake3", &sig, b"", &pk));
             assert!(!Alt::verify(b"tampered", &sig, b"", &pk));

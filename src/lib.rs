@@ -2,14 +2,14 @@
 //!
 //! A reference implementation of the draft BIP posted to bitcoin-dev on
 //! 27 August 2026, <https://github.com/SHRINCS/shrincs-bip>, tracking that
-//! repository's reference Python as of commit `f6ec72b` (7 December 2026).
+//! repository's reference Python as of commit `72c56c1` (18 December 2026).
 //!
 //! **Not for production.** The draft says so of itself, and so does this: the
 //! scheme's security proof is a work in progress, and this code has had no
 //! audit. It is written to be read beside the specification.
 //!
 //! The crate's version carries the upstream commit as build metadata:
-//! `0.1.0+f6ec72b` implements shrincs-bip at `f6ec72b`.
+//! `0.2.0+72c56c1` implements shrincs-bip at `72c56c1`.
 //!
 //! # The shape of the scheme
 //!
@@ -62,12 +62,13 @@ pub use params::BXMSS_MAX_DEPTH;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
     /// The draft's `InvalidFxmssStructure`: a shape byte it does not define,
-    /// or a balanced tree deeper than [`BXMSS_MAX_DEPTH`].
+    /// a tree of depth zero, or a balanced tree deeper than
+    /// [`BXMSS_MAX_DEPTH`].
     InvalidFxmssStructure,
     /// The draft's `WotsCGrindExhausted`: no 16-bit counter gave the constant
     /// sum. At the draft's parameters the chance is below 2^-1450.
     WotsCGrindExhausted,
-    /// A context of 256 bytes or more. The draft types `ctx` as at most 255.
+    /// The draft's `ContextTooLong`: a context of 256 bytes or more.
     ContextTooLong,
     /// The stateful tree has more leaves than the work ceiling allows; see
     /// [`DEFAULT_MAX_LEAVES`].
@@ -101,9 +102,9 @@ pub const DEFAULT_MAX_LEAVES: u64 = 1 << 16;
 
 /// The shape of the stateful tree, chosen once at key generation.
 ///
-/// Only well-formed shapes have a value of this type: there is none for a
-/// balanced tree deeper than [`BXMSS_MAX_DEPTH`], nor for a shape byte the
-/// draft does not define. Those are exactly the structures for which the
+/// Only well-formed shapes have a value of this type: there is none for a tree
+/// of depth zero, for a balanced tree deeper than [`BXMSS_MAX_DEPTH`], nor for
+/// a shape byte the draft does not define. Those are exactly the structures for which the
 /// draft's `shrincs_keygen` and `shrincs_sign` return
 /// [`Error::InvalidFxmssStructure`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,24 +113,28 @@ pub struct Structure(pub(crate) [u8; 2]);
 impl Structure {
     /// A left-leaning tree. Budget `depth + 1`; the early signatures are the
     /// smallest the scheme can produce and they grow as the key is reused.
-    /// Every depth is valid, since its leaf indexes are only ever 0 and 1.
-    pub fn unbalanced(depth: u8) -> Self {
-        Structure([FXMSS_SHAPE_UNBALANCED, depth])
+    /// An error at depth zero. Every other depth is valid, since its leaf
+    /// indexes are only ever 0 and 1.
+    pub fn unbalanced(depth: u8) -> Result<Self, Error> {
+        if depth == 0 {
+            return Err(Error::InvalidFxmssStructure);
+        }
+        Ok(Structure([FXMSS_SHAPE_UNBALANCED, depth]))
     }
     /// A balanced tree. Budget `2^depth`, every signature the same size.
-    /// An error above [`BXMSS_MAX_DEPTH`].
+    /// An error at depth zero and above [`BXMSS_MAX_DEPTH`].
     pub fn balanced(depth: u8) -> Result<Self, Error> {
-        if depth <= BXMSS_MAX_DEPTH {
+        if (1..=BXMSS_MAX_DEPTH).contains(&depth) {
             Ok(Structure([FXMSS_SHAPE_BALANCED, depth]))
         } else {
             Err(Error::InvalidFxmssStructure)
         }
     }
     /// Reads the two structure bytes a secret key carries. An error for a
-    /// shape byte the draft does not define, or a balanced tree too deep.
+    /// shape byte the draft does not define, or a depth outside its range.
     pub fn from_bytes(bytes: [u8; 2]) -> Result<Self, Error> {
         match bytes[0] {
-            FXMSS_SHAPE_UNBALANCED => Ok(Self::unbalanced(bytes[1])),
+            FXMSS_SHAPE_UNBALANCED => Self::unbalanced(bytes[1]),
             FXMSS_SHAPE_BALANCED => Self::balanced(bytes[1]),
             _ => Err(Error::InvalidFxmssStructure),
         }
@@ -143,27 +148,17 @@ impl Structure {
     /// How many WOTS+C leaves the tree has. Key generation computes all of
     /// them, and so, near enough, does each stateful signature; this is the
     /// work either one costs.
-    ///
-    /// A `u128`, because the deepest balanced tree has `2^64` leaves. Its
-    /// indexes and the counter that selects them fit a `u64`; its count does
-    /// not.
-    pub fn leaves(&self) -> u128 {
+    pub fn leaves(&self) -> u64 {
         match self.0[0] {
-            FXMSS_SHAPE_UNBALANCED => self.0[1] as u128 + 1,
+            FXMSS_SHAPE_UNBALANCED => self.0[1] as u64 + 1,
             // Balanced, and no deeper than BXMSS_MAX_DEPTH by construction.
-            _ => 1u128 << self.0[1],
+            _ => 1u64 << self.0[1],
         }
     }
     /// How many stateful signatures this shape allows before the fallback
-    /// takes over. Every leaf counts except in a depth-zero tree, whose one
-    /// leaf would sit at height 255, the byte that marks a fallback signature.
-    /// At depth 64 every `u64` counter selects a leaf.
-    pub fn budget(&self) -> u128 {
-        if self.0[1] == 0 {
-            0
-        } else {
-            self.leaves()
-        }
+    /// takes over: one per leaf.
+    pub fn budget(&self) -> u64 {
+        self.leaves()
     }
 }
 
@@ -206,7 +201,7 @@ impl<S: HashSuite> Shrincs<S> {
         structure: Structure,
         max_leaves: u64,
     ) -> Result<(SecretKey, PublicKey), Error> {
-        if structure.leaves() > max_leaves as u128 {
+        if structure.leaves() > max_leaves {
             return Err(Error::TooManyLeaves);
         }
         let (sk_seed, sk_prf, pk_seed) = (&seed[0..16], &seed[16..32], &seed[32..48]);
@@ -261,9 +256,7 @@ impl<S: HashSuite> Shrincs<S> {
     /// **The caller owns the counter.** Signing twice under one value hands an
     /// observer of both signatures the ability to forge. Persist it before
     /// releasing the signature, never restore it from a backup, and never sign
-    /// concurrently with it. A counter that would have to advance past
-    /// `u64::MAX` is exhausted: record that durably and pass `None` from then
-    /// on, rather than letting it wrap to a leaf already used.
+    /// concurrently with it.
     pub fn sign(
         message: &[u8],
         ctx: &[u8],
@@ -312,7 +305,7 @@ impl<S: HashSuite> Shrincs<S> {
             ));
             return Ok(out);
         };
-        if structure.leaves() > max_leaves as u128 {
+        if structure.leaves() > max_leaves {
             return Err(Error::TooManyLeaves);
         }
 
@@ -333,7 +326,7 @@ impl<S: HashSuite> Shrincs<S> {
         )?;
 
         let leaf_depth = (FXMSS_HEIGHT - leaf_height) as usize;
-        let index_len = leaf_depth.min(64).div_ceil(8);
+        let index_len = leaf_depth.min(FXMSS_INDEX_BITS as usize).div_ceil(8);
         let mut out = Vec::with_capacity(1 + N + index_len + fxmss_sig.len());
         out.push(leaf_height);
         out.extend_from_slice(&r);
@@ -368,7 +361,7 @@ impl<S: HashSuite> Shrincs<S> {
         }
         let leaf_height = indicator;
         let leaf_depth = (FXMSS_HEIGHT - leaf_height) as u32;
-        let index_len = (leaf_depth as usize).min(64).div_ceil(8);
+        let index_len = leaf_depth.min(FXMSS_INDEX_BITS).div_ceil(8) as usize;
         if sig.len() < 1 + N + index_len {
             return false;
         }
@@ -459,11 +452,11 @@ pub fn verify_parameter_consistency() -> Result<(), String> {
     check("SPHX_TREE_INDEX_BITS", SPHX_TREE_INDEX_BITS, 36)?;
     check("SL_SIGNATURE_SIZE", SL_SIGNATURE_SIZE, 5777)?;
     check("SF_SIGNATURE_SIZE_MIN", SF_SIGNATURE_SIZE_MIN, 548)?;
-    check("SF_SIGNATURE_SIZE_MAX", SF_SIGNATURE_SIZE_MAX, 4619)?;
+    check("SF_SIGNATURE_SIZE_MAX", SF_SIGNATURE_SIZE_MAX, 4615)?;
     check("FXMSS_SIGNATURE_SIZE_MIN", FXMSS_SIGNATURE_SIZE_MIN, 530)?;
     check("FXMSS_SIGNATURE_SIZE_MAX", FXMSS_SIGNATURE_SIZE_MAX, 4594)?;
-    check("FXMSS_INDEX_BITS", FXMSS_INDEX_BITS as usize, 64)?;
-    check("BXMSS_MAX_DEPTH", BXMSS_MAX_DEPTH as usize, 64)?;
+    check("FXMSS_INDEX_BITS", FXMSS_INDEX_BITS as usize, 32)?;
+    check("BXMSS_MAX_DEPTH", BXMSS_MAX_DEPTH as usize, 32)?;
     // The verifier's chain work is the same constant for every message; that
     // is the property the constant-sum encoding exists to buy.
     let total = WOTS_C_CHAIN_COUNT * ((1 << WOTS_C_CHAIN_BITS) - 1);

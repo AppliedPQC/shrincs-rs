@@ -26,13 +26,12 @@ pub const WOTS_C_CONSTANT_SUM: usize = ((WOTS_C_CHAIN_COUNT - 1) * ((1 << WOTS_C
 pub const FXMSS_HEIGHT: u8 = 255;
 pub const FXMSS_SHAPE_UNBALANCED: u8 = 0;
 pub const FXMSS_SHAPE_BALANCED: u8 = 1;
-/// The width of a leaf index. Leaves deeper than this exist only in an
+/// The width of a node index. Leaves deeper than this exist only in an
 /// unbalanced tree, where every index is 0 or 1, so the encoding never needs
-/// more than eight bytes.
-pub const FXMSS_INDEX_BITS: u32 = 64;
-/// The deepest balanced tree. Its leaf indexes and the counter that selects
-/// them still fit `FXMSS_INDEX_BITS`; only the leaf count, `2^64`, does not.
-pub const BXMSS_MAX_DEPTH: u8 = 64;
+/// more than four bytes. Addresses and digests zero-pad it to eight.
+pub const FXMSS_INDEX_BITS: u32 = 32;
+/// The deepest balanced tree. Its leaf indexes just fit `FXMSS_INDEX_BITS`.
+pub const BXMSS_MAX_DEPTH: u8 = 32;
 const _: () = assert!(BXMSS_MAX_DEPTH as u32 <= FXMSS_INDEX_BITS);
 
 // --- stateless path: WOTS-TW ---------------------------------------------
@@ -68,7 +67,7 @@ pub const FXMSS_SIGNATURE_SIZE_MIN: usize = 2 + WOTS_C_CHAINS_SIZE + N; // 530
 pub const FXMSS_SIGNATURE_SIZE_MAX: usize = 2 + WOTS_C_CHAINS_SIZE + FXMSS_HEIGHT as usize * N; // 4594
 pub const SF_SIGNATURE_SIZE_MIN: usize = 1 + N + 1 + FXMSS_SIGNATURE_SIZE_MIN; // 548
 pub const SF_SIGNATURE_SIZE_MAX: usize =
-    1 + N + (FXMSS_INDEX_BITS as usize).div_ceil(8) + FXMSS_SIGNATURE_SIZE_MAX; // 4619
+    1 + N + (FXMSS_INDEX_BITS as usize).div_ceil(8) + FXMSS_SIGNATURE_SIZE_MAX; // 4615
                                                                                 // A stateful signature is never larger than the fallback it exists to undercut.
 const _: () = assert!(SF_SIGNATURE_SIZE_MAX < SL_SIGNATURE_SIZE);
 

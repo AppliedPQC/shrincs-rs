@@ -33,8 +33,8 @@ fn main() {
     println!("{}", "-".repeat(70));
 
     let shapes = [
-        ("UXMSS d=8", Structure::unbalanced(8)),
-        ("UXMSS d=255", Structure::unbalanced(255)),
+        ("UXMSS d=8", Structure::unbalanced(8).unwrap()),
+        ("UXMSS d=255", Structure::unbalanced(255).unwrap()),
         ("BXMSS d=5", Structure::balanced(5).unwrap()),
         ("BXMSS d=8", Structure::balanced(8).unwrap()),
         ("BXMSS d=10", Structure::balanced(10).unwrap()),
@@ -79,9 +79,9 @@ fn main() {
     );
 
     // The largest stateful signature, at the deepest leaf of the deepest tree.
-    let structure = Structure::unbalanced(255);
+    let structure = Structure::unbalanced(255).unwrap();
     let (sk, pk) = keygen(&seed, structure).unwrap();
-    let last = (structure.budget() - 1) as u64;
+    let last = structure.budget() - 1;
     let big = sign(&msg, b"", &sk, Some(last), None).unwrap();
     let t_verify = repeated(200, || assert!(verify(&msg, &big, b"", &pk)));
     println!(

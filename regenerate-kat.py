@@ -6,10 +6,10 @@ crate, so they check it against the specification rather than against itself.
 This script fetches that implementation and runs it. It writes two sets:
 
     tests/kat.json      built here by driving upstream's functions: one
-                        component value per grinding step, and every leaf of
-                        four tree shapes
+                        component value per grinding step, and leaves of five
+                        tree shapes
     tests/upstream/     upstream's own published vectors, made by its
-                        gen_test_vectors.py. Upstream commits only their
+                        tools/gen_test_vectors.py. Upstream commits only their
                         SHA-256 fingerprints, so the script first checks that
                         what it generated reproduces those, and copies the
                         fingerprints alongside.
@@ -83,12 +83,15 @@ def build(R, commit):
 
     # The first two are small enough to keep the suite quick; the second two are
     # the shapes upstream's own impl/test.py exercises.
-    for shape, depth in ((0, 4), (1, 3), (1, 4), (0, 16)):
+    # The last is deeper than a leaf index is wide, so it covers both sides of
+    # the point where the encoded index stops growing.
+    for shape, depth in ((0, 4), (1, 3), (1, 4), (0, 16), (0, 40)):
         sf = bytes([shape, depth])
         sk, pk = R.shrincs_keygen(seed, sf)
         budget = depth + 1 if shape == R.FXMSS_SHAPE_UNBALANCED else 2 ** depth
         stateful = []
-        for c in range(budget):
+        counters = range(budget) if depth <= 16 else (0, 7, 8, 30, 31, 32, 39, 40)
+        for c in counters:
             msg = ("SHRINCS KAT %d" % c).encode()
             sig = R.shrincs_sign(msg, b"", sk, c, None)
             assert R.shrincs_verify(msg, sig, b"", pk)
@@ -102,7 +105,7 @@ def build(R, commit):
             "stateful": stateful,
             "stateless": {"msg": h(msg), "sig": h(sl)},
         })
-        print("  shape %d depth %-2d : %d stateful + 1 stateless" % (shape, depth, budget))
+        print("  shape %d depth %-2d : %d stateful + 1 stateless" % (shape, depth, len(stateful)))
     return kat
 
 def main():
@@ -142,20 +145,20 @@ def main():
     return 0
 
 def generate_published(repo):
-    """Runs upstream's gen_test_vectors.py and returns {name: (csv, fingerprint)}.
+    """Runs upstream's tools/gen_test_vectors.py and returns {name: (csv, fingerprint)}.
 
     Upstream keeps the CSVs out of git and commits a SHA-256 fingerprint of
     each, so a generated file is accepted only if it hashes to the committed
     fingerprint. The script rewrites those fingerprint files as it runs; they
     are restored afterwards so an existing checkout is left as it was.
     """
-    vecdir = os.path.join(repo, "test_vectors")
+    vecdir = os.path.join(repo, "vectors")
     committed = {}
     for name in UPSTREAM_VECTORS:
         with open(os.path.join(vecdir, name + ".fp"), "rb") as fh:
             committed[name] = fh.read()
     try:
-        subprocess.check_call([sys.executable, "gen_test_vectors.py"], cwd=repo)
+        subprocess.check_call([sys.executable, "-m", "tools.gen_test_vectors"], cwd=repo)
         out = {}
         for name in UPSTREAM_VECTORS:
             with open(os.path.join(vecdir, name), "rb") as fh:

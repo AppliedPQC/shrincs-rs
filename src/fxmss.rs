@@ -25,10 +25,10 @@ fn shr(x: u64, n: u32) -> u64 {
     }
 }
 
-/// Is `leaf_index` representable at this depth? At [`FXMSS_INDEX_BITS`] or
-/// deeper every index fits, and `2^depth` would not.
+/// Is `leaf_index` representable at this depth? Never past
+/// [`FXMSS_INDEX_BITS`], however deep the leaf.
 pub fn index_fits(leaf_index: u64, leaf_depth: u32) -> bool {
-    leaf_depth >= FXMSS_INDEX_BITS || leaf_index < (1u64 << leaf_depth)
+    leaf_index < 1u64 << leaf_depth.min(FXMSS_INDEX_BITS)
 }
 
 fn is_leaf(structure: [u8; 2], node_depth: u32, node_index: u64) -> bool {
@@ -54,13 +54,13 @@ pub(crate) fn fxmss_node<S: HashSuite>(
         adrs.zero_payload0().set_structure(structure);
         return wots_c_pubkey_gen::<S>(sk_seed, pk_seed, adrs);
     }
-    // Children sit at 2i and 2i+1, so this needs i < 2^63. A node recurses
-    // only above the leaves: in a balanced tree, capped at depth 64, that is
-    // depth 63 or shallower, index below 2^63; an unbalanced tree only ever
+    // Children sit at 2i and 2i+1, so this needs i < 2^31. A node recurses
+    // only above the leaves: in a balanced tree, capped at depth 32, that is
+    // depth 31 or shallower, index below 2^31; an unbalanced tree only ever
     // uses indexes 0 and 1. `Structure` cannot hold anything else.
     debug_assert!(
-        node_index < 1 << 63,
-        "FXMSS child index of {node_index} overflows a u64"
+        node_index < 1 << (FXMSS_INDEX_BITS - 1),
+        "FXMSS child index of {node_index} overflows FXMSS_INDEX_BITS"
     );
     let l = fxmss_node::<S>(
         sk_seed,
@@ -146,13 +146,9 @@ pub fn fxmss_pubkey_from_sig<S: HashSuite>(
 
 /// Which leaf the state counter selects, as `(index, height)`. `None` means
 /// the budget is spent, which sends the signer to the stateless path rather
-/// than failing. At depth [`FXMSS_INDEX_BITS`] every `u64` counter names a
-/// leaf, so the bound `2^depth` is only computed below it.
+/// than failing.
 pub fn leaf_select(structure: Structure, state_ctr: u64) -> Option<(u64, u8)> {
     let (shape, depth) = (structure.0[0], structure.0[1]);
-    if depth == 0 {
-        return None;
-    }
     match shape {
         FXMSS_SHAPE_UNBALANCED => {
             if state_ctr == depth as u64 {
@@ -163,8 +159,9 @@ pub fn leaf_select(structure: Structure, state_ctr: u64) -> Option<(u64, u8)> {
                 None
             }
         }
-        FXMSS_SHAPE_BALANCED => (depth as u32 >= FXMSS_INDEX_BITS || state_ctr < 1u64 << depth)
-            .then(|| (state_ctr, FXMSS_HEIGHT - depth)),
+        FXMSS_SHAPE_BALANCED => {
+            (state_ctr < 1u64 << depth).then(|| (state_ctr, FXMSS_HEIGHT - depth))
+        }
         _ => None,
     }
 }
@@ -177,17 +174,16 @@ mod tests {
     use crate::hash::Sha256;
 
     /// The only way past the assertion is a structure `Structure` refuses to
-    /// hold: a balanced tree deeper than 64, recursing at depth 64. A release
-    /// build would wrap `2 * 2^63` to 0 and alias a subtree that does not
-    /// exist onto node 0; a debug build stops here. Debug-only, since in
-    /// release the call would instead start on 2^36 leaves.
+    /// hold: a balanced tree deeper than 32, recursing at depth 32. The draft
+    /// has no index for its children. Debug-only, since in release the call
+    /// would instead start on 2^68 leaves.
     #[test]
-    #[should_panic(expected = "overflows a u64")]
-    fn a_child_index_past_u64_is_caught() {
+    #[should_panic(expected = "overflows FXMSS_INDEX_BITS")]
+    fn a_child_index_past_the_index_width_is_caught() {
         fxmss_node::<Sha256>(
             &[0; 16],
-            1 << 63,
-            FXMSS_HEIGHT - 64,
+            1 << 31,
+            FXMSS_HEIGHT - 32,
             &PkSeed::new(&[0; 16]),
             [FXMSS_SHAPE_BALANCED, 100],
             &mut Adrs::new(),
